@@ -214,6 +214,82 @@ assert requests[0]["method"] == "ovn.switch.create"
 assert requests[0]["params"] == {"name": "ls-test"}
 
                                               
+rule_add = ["security-group", "rule", "add", "web", "--direction", "ingress", "--proto", "tcp"]
+bad_ports = ["abc", "*", "80abc", "80.5", "0", "-1", "-80", "80-", "-", "", "0-80", "443-80",
+             "65536", "1-65536", "80-90-100", "80,443", "99999999999999999999", "8000-8010", "80-80"]
+for tail in [["--port", value] for value in bad_ports] + [["--port"], ["--port", "abc", "--port", "80"]]:
+
+    proc, requests = run_fake([SUCCESS], [*rule_add, *tail])
+    expect(2, proc, f"sg-rule-port-rejected {tail}")
+    assert requests == [], (tail, requests)
+
+    assert ("nothing was sent" if tail == ["--port"] else "1-65535") in proc.stderr, (tail, proc.stderr)
+for tail, want in [
+    ([], {}),
+    (["--port", "80"], {"port": 80}),
+    (["--port", "65535"], {"port": 65535}),
+    (["--port", "1"], {"port": 1}),
+]:
+    proc, requests = run_fake([SUCCESS], [*rule_add, *tail])
+    expect(0, proc, f"sg-rule-port-sent {tail}")
+    sent = requests[0]["params"]
+    assert {k: v for k, v in sent.items() if k.startswith("port")} == want, (tail, sent)
+
+prefix = "vm limit demo --cpu 1 "
+tail_command = "vm stop second-half"
+long_line = prefix + " " * (4095 - len(prefix)) + tail_command
+
+proc, requests = run_fake([SUCCESS] * 3, ["--batch"], stdin=long_line + "\nvm start after\n")
+expect(2, proc, "batch-long-line")
+assert [r["method"] for r in requests] == ["vm.start"], requests
+assert "line 1" in proc.stderr and "too long" in proc.stderr and "second-half" not in proc.stderr, proc.stderr
+
+exact = "vm start edge" + " " * (4095 - len("vm start edge"))
+for stdin in (exact + "\n", exact, "vm start edge\n" + exact):
+    proc, requests = run_fake([SUCCESS] * stdin.count("vm start"), ["--batch"], stdin=stdin)
+    expect(0, proc, "batch-line-at-limit")
+    assert [list(r["params"].values()) for r in requests] == [["edge"]] * stdin.count("vm start"), requests
+
+nul_line = "vm start nul-head\x00" + " " * 4095 + "vm stop nul-tail"
+proc, requests = run_fake([SUCCESS] * 3, ["--batch"], stdin=nul_line + "\nvm start after\n")
+expect(2, proc, "batch-long-line-with-nul")
+assert [r["method"] for r in requests] == ["vm.start"] and list(requests[0]["params"].values()) == ["after"], requests
+
+proc, requests = run_fake([SUCCESS] * 3, ["--batch"], stdin="vm start short-head\x00 tail\nvm start after\r\n")
+expect(2, proc, "batch-short-nul-line")
+assert [list(r["params"].values()) for r in requests] == [["after"]], requests
+assert "line 1" in proc.stderr and "NUL" in proc.stderr and "short-head" not in proc.stderr, proc.stderr
+proc, requests = run_fake([SUCCESS], ["--batch"], stdin=exact + "\r\n")
+expect(0, proc, "batch-line-at-limit-crlf")
+assert len(requests) == 1, requests
+
+proc, requests = run_fake([SUCCESS], ["--batch"], stdin="x" * 20000 + " vm stop z\nvm start after\n")
+expect(2, proc, "batch-very-long-line")
+assert [r["method"] for r in requests] == ["vm.start"], requests
+assert proc.stderr.count("too long") == 1, proc.stderr
+
+dirty = "evil\x1b[2J\x1b]0;owned\x07\rname\x7f\u009b31m"
+controls = ["\x1b", "\x07", "\r", "\x7f", "\u009b"]
+for fmt in ("table", "plain", "csv"):
+    reply = {"jsonrpc": "2.0", "result": [{"name": dirty, "state": "running"}], "id": 1}
+    proc, requests = run_fake([reply], [f"--format={fmt}", "vm", "list"])
+    expect(0, proc, f"control-chars-{fmt}")
+    leaked = [repr(c) for c in controls if c in proc.stdout + proc.stderr]
+    assert not leaked and "evil" in proc.stdout and "name" in proc.stdout, (fmt, leaked, proc.stdout)
+
+    assert "owned??name" in proc.stdout, (fmt, proc.stdout)
+proc, requests = run_fake([{"jsonrpc": "2.0", "error": {"code": -32000, "message": dirty}, "id": 1}], ["vm", "start", "x"])
+assert not [c for c in controls if c in proc.stdout + proc.stderr], (proc.stdout, proc.stderr)
+
+for command in (["container", "exec", "c1", "ls"], ["container", "logs", "c1"], ["vm", "guest-exec", "v1", "ls"]):
+    proc, requests = run_fake([{"jsonrpc": "2.0", "error": {"code": -32000, "message": dirty}, "id": 1}], command)
+    leaked = [repr(c) for c in controls if c in proc.stdout + proc.stderr]
+    assert not leaked and "evil" in proc.stdout + proc.stderr, (command, leaked, proc.stdout, proc.stderr)
+
+proc, requests = run_fake([{"jsonrpc": "2.0", "result": {"output": "a\x1b[31mred\x1b[0m\n"}, "id": 1}], ["container", "exec", "c1", "ls"])
+expect(0, proc, "control-chars-raw-exec")
+assert "\x1b[31mred" in proc.stdout, proc.stdout
+
 proc, requests = run_fake(
     [SUCCESS],
     ["container", "health-set", "c1", "--type", "tcp", "--target", "80", "--timeout", "7"],

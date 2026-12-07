@@ -20,7 +20,9 @@
    
 
 #include <glib.h>
+#include <gio/gio.h>
 #include "purecvisor/pcv_validate.h"
+#include "utils/pcv_ssrf.h"
 
                                                                  
                                            
@@ -282,6 +284,104 @@ static void test_zvol_name_invalid(void) {
      
                                                                     
 
+static void test_password_complexity_length_boundary(void) {
+    const gchar *reason = NULL;
+    g_assert_false(pcv_validate_password_complexity(NULL, &reason));
+    g_assert_cmpstr(reason, ==, "Password is required");
+    reason = NULL;
+    g_assert_false(pcv_validate_password_complexity("", &reason));
+    g_assert_nonnull(strstr(reason, "at least 12"));
+
+    reason = NULL;
+    g_assert_false(pcv_validate_password_complexity("Abcdefgh1!x", &reason));
+    g_assert_nonnull(strstr(reason, "at least 12"));
+    g_assert_true(pcv_validate_password_complexity("Abcdefgh1!xy", NULL));
+    g_assert_true(pcv_validate_password_complexity("Abcdefghij12", NULL));
+}
+
+static void test_password_complexity_class_boundary(void) {
+    const gchar *reason = NULL;
+
+    g_assert_false(pcv_validate_password_complexity("abcdefghijklmnop", &reason));
+    g_assert_nonnull(strstr(reason, "3 of 4"));
+    g_assert_false(pcv_validate_password_complexity("abcdefgh12345678", NULL));
+    g_assert_false(pcv_validate_password_complexity("ABCDEFGH!@#$%^&*", NULL));
+
+    g_assert_true(pcv_validate_password_complexity("abcdEFGH1234", NULL));
+    g_assert_true(pcv_validate_password_complexity("abcdEFGH!@#$", NULL));
+    g_assert_true(pcv_validate_password_complexity("abcd1234!@#$", NULL));
+    g_assert_true(pcv_validate_password_complexity("ABCD1234!@#$", NULL));
+}
+
+static void test_password_complexity_special_class_edges(void) {
+
+    g_assert_true(pcv_validate_password_complexity("abcdefghijK!", NULL));
+    g_assert_true(pcv_validate_password_complexity("abcdefghijK~", NULL));
+    g_assert_false(pcv_validate_password_complexity("abcdefghij K", NULL));
+    g_assert_false(pcv_validate_password_complexity("abcdefghijK\x7f", NULL));
+    g_assert_false(pcv_validate_password_complexity("abcdefghijK\xc3\xa9", NULL));
+    g_assert_false(pcv_validate_password_complexity("abcdefghijK\t", NULL));
+}
+
+static void assert_url_blocked(const gchar *url, gint code) {
+    g_autoptr(GError) error = NULL;
+    g_assert_false(pcv_url_target_allowed(url, &error));
+    g_assert_error(error, G_IO_ERROR, code);
+}
+
+static void assert_url_allowed(const gchar *url) {
+    g_autoptr(GError) error = NULL;
+    gboolean ok = pcv_url_target_allowed(url, &error);
+    g_assert_no_error(error);
+    g_assert_true(ok);
+}
+
+static void test_url_target_rejects_unusable_input(void) {
+    assert_url_blocked(NULL, G_IO_ERROR_INVALID_ARGUMENT);
+    assert_url_blocked("", G_IO_ERROR_INVALID_ARGUMENT);
+    assert_url_blocked("169.254.169.254/latest", G_IO_ERROR_INVALID_ARGUMENT);
+    assert_url_blocked("http:///latest", G_IO_ERROR_INVALID_ARGUMENT);
+    g_assert_false(pcv_url_target_allowed("http://169.254.169.254/", NULL));
+}
+
+static void test_url_target_link_local_v4_boundary(void) {
+
+    assert_url_blocked("http://169.254.169.254/latest/meta-data/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("http://169.254.0.0/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("https://169.254.255.255:8443/x", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_allowed("http://169.253.255.255/");
+    assert_url_allowed("http://169.255.0.0/");
+}
+
+static void test_url_target_encoded_v4_is_normalized(void) {
+
+    assert_url_blocked("http://2852039166/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("http://0xA9FEA9FE/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("http://0251.0376.0251.0376/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("http://169.254.43518/", G_IO_ERROR_PERMISSION_DENIED);
+}
+
+static void test_url_target_allows_loopback_and_private(void) {
+
+    assert_url_allowed("http://127.0.0.1:11434/api/generate");
+    assert_url_allowed("http://[::1]/");
+    assert_url_allowed("http://10.0.0.1/hook");
+    assert_url_allowed("http://172.16.0.1/");
+    assert_url_allowed("http://10.168.1.1/");
+    assert_url_allowed("https://8.8.8.8/");
+}
+
+static void test_url_target_v6_link_local_and_mapped(void) {
+
+    assert_url_blocked("http://[fe80::1]/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("http://[febf:ffff::1]/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_allowed("http://[fec0::1]/");
+    assert_url_allowed("http://[fe7f:ffff::1]/");
+    assert_url_blocked("http://[::ffff:169.254.169.254]/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_blocked("http://[::ffff:a9fe:a9fe]/", G_IO_ERROR_PERMISSION_DENIED);
+    assert_url_allowed("http://[::ffff:10.0.0.1]/");
+}
+
 void test_validate_ext_register(void) {
               
     g_test_add_func("/validate_ext/cidr/ipv4_valid",   test_cidr_ipv4_valid);
@@ -324,4 +424,14 @@ void test_validate_ext_register(void) {
                  
     g_test_add_func("/validate_ext/zvol_name/valid",   test_zvol_name_valid);
     g_test_add_func("/validate_ext/zvol_name/invalid", test_zvol_name_invalid);
+
+    g_test_add_func("/validate_ext/password_complexity/length_boundary", test_password_complexity_length_boundary);
+    g_test_add_func("/validate_ext/password_complexity/class_boundary",  test_password_complexity_class_boundary);
+    g_test_add_func("/validate_ext/password_complexity/special_edges",   test_password_complexity_special_class_edges);
+
+    g_test_add_func("/validate_ext/url_target/unusable_input",     test_url_target_rejects_unusable_input);
+    g_test_add_func("/validate_ext/url_target/link_local_v4",      test_url_target_link_local_v4_boundary);
+    g_test_add_func("/validate_ext/url_target/encoded_v4",         test_url_target_encoded_v4_is_normalized);
+    g_test_add_func("/validate_ext/url_target/loopback_private",   test_url_target_allows_loopback_and_private);
+    g_test_add_func("/validate_ext/url_target/v6_and_mapped",      test_url_target_v6_link_local_and_mapped);
 }

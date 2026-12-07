@@ -125,6 +125,8 @@
 #include "vpc_manager.h"
 
 #include "vpc_model.h"
+#include "vpc_lease.h"
+#include "vpc_nic_filter.h"
 #include "vpc_backend_ovn.h"
 #include "vpc_fence.h"
 #include "vpc_store.h"
@@ -258,19 +260,14 @@ _restart_dhcp(PcvVpcStore *store, JsonObject *subnet, GError **error)
         PCV_NETWORK_RUNDIR "/dnsmasq-%s.leases", bridge);
 
     GString *conf = g_string_new(NULL);
-    g_string_append_printf(conf,
-        "bind-interfaces\ninterface=%s\nexcept-interface=lo\n"
-        "pid-file=%s\ndhcp-leasefile=%s\n"
-        "dhcp-range=%s,%s,%s,12h\n"
-        "dhcp-option=option:router,%s\n"
-        "dhcp-option=option:dns-server,%s\n",
-        bridge, pid_path, lease_path,
-        json_object_get_string_member(subnet, "allocation_start"),
-        json_object_get_string_member(subnet, "allocation_end"), netmask,
-        json_object_get_string_member(subnet, "gateway"),
+    g_autofree gchar *base = pcv_vpc_dnsmasq_base_config(bridge, pid_path, lease_path,
+        json_object_get_string_member(subnet, "allocation_start"), netmask,
         json_object_get_string_member(subnet, "gateway"));
+    g_string_append(conf, base);
     g_autoptr(JsonArray) attachments = pcv_vpc_store_list_attachments(store, vpc_id, NULL, error);
     if (!attachments) { g_string_free(conf, TRUE); return FALSE; }
+
+    g_autoptr(GHashTable) mac_by_ip = g_hash_table_new(g_str_hash, g_str_equal);
     for (guint i = 0; i < json_array_get_length(attachments); i++) {
         JsonObject *a = json_array_get_object_element(attachments, i);
         if (g_strcmp0(json_object_get_string_member(a, "subnet_id"), subnet_id) != 0 ||
@@ -279,8 +276,11 @@ _restart_dhcp(PcvVpcStore *store, JsonObject *subnet, GError **error)
         g_string_append_printf(conf, "dhcp-host=%s,%s,infinite\n",
             json_object_get_string_member(a, "mac_address"),
             json_object_get_string_member(a, "ip_address"));
+        g_hash_table_insert(mac_by_ip, (gpointer)json_object_get_string_member(a, "ip_address"),
+                            (gpointer)json_object_get_string_member(a, "mac_address"));
     }
     gboolean ok = network_dhcp_stop(bridge, error);
+    if (ok) ok = pcv_vpc_lease_prune_file(lease_path, mac_by_ip, error);
     if (ok) ok = g_file_set_contents(conf_path, conf->str, -1, error);
     if (ok && g_chmod(conf_path, 0600) != 0) {
         g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO,
@@ -443,83 +443,6 @@ _metadata_add_attachment(virDomainPtr dom,
     return TRUE;
 }
 
-typedef enum {
-    PCV_VPC_NIC_ERROR = -2,
-    PCV_VPC_NIC_MISMATCH = -1,
-    PCV_VPC_NIC_MISSING = 0,
-    PCV_VPC_NIC_MATCH = 1,
-} PcvVpcNicMatch;
-
-                                                          
-                                                               
-static PcvVpcNicMatch
-_domain_nic_match(virDomainPtr dom,
-                  guint xml_flags,
-                  const gchar *mac_address,
-                  const gchar *bridge_name,
-                  const gchar *interface_id,
-                  GError **error)
-{
-    char *xml = virDomainGetXMLDesc(dom, xml_flags);
-    if (!xml) {
-        virErrorPtr e = virGetLastError();
-        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO,
-                    "VM NIC XML 조회 실패: %s", e ? e->message : "unknown");
-        return PCV_VPC_NIC_ERROR;
-    }
-    xmlDocPtr doc = xmlReadMemory(xml, (gint)strlen(xml), "vpc-domain.xml", NULL,
-                                  XML_PARSE_NONET | XML_PARSE_NOERROR | XML_PARSE_NOWARNING);
-    free(xml);
-    if (!doc) {
-        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO, "VM NIC XML 파싱 실패");
-        return PCV_VPC_NIC_ERROR;
-    }
-    PcvVpcNicMatch result = PCV_VPC_NIC_MISSING;
-    GQueue queue = G_QUEUE_INIT;
-    g_queue_push_tail(&queue, xmlDocGetRootElement(doc));
-    while (!g_queue_is_empty(&queue) && result == PCV_VPC_NIC_MISSING) {
-        xmlNodePtr node = g_queue_pop_head(&queue);
-        for (xmlNodePtr cur = node; cur; cur = cur->next) {
-            if (cur->type == XML_ELEMENT_NODE &&
-                xmlStrcmp(cur->name, BAD_CAST "interface") == 0) {
-                xmlChar *mac = NULL; xmlChar *bridge = NULL; xmlChar *actual_interface_id = NULL;
-                for (xmlNodePtr child = cur->children; child; child = child->next) {
-                    if (child->type != XML_ELEMENT_NODE) continue;
-                    if (xmlStrcmp(child->name, BAD_CAST "mac") == 0)
-                        mac = xmlGetProp(child, BAD_CAST "address");
-                    else if (xmlStrcmp(child->name, BAD_CAST "source") == 0)
-                        bridge = xmlGetProp(child, BAD_CAST "bridge");
-                    else if (xmlStrcmp(child->name, BAD_CAST "virtualport") == 0)
-                        for (xmlNodePtr parameter = child->children; parameter;
-                             parameter = parameter->next)
-                            if (parameter->type == XML_ELEMENT_NODE &&
-                                xmlStrcmp(parameter->name, BAD_CAST "parameters") == 0) {
-                                actual_interface_id = xmlGetProp(
-                                    parameter, BAD_CAST "interfaceid");
-                                break;
-                            }
-                }
-                if (mac && g_ascii_strcasecmp((const gchar *)mac, mac_address) == 0) {
-                    gboolean bridge_match = bridge &&
-                        g_strcmp0((const gchar *)bridge, bridge_name) == 0;
-                    gboolean interface_match = !interface_id ||
-                        (actual_interface_id && g_strcmp0(
-                            (const gchar *)actual_interface_id, interface_id) == 0);
-                    result = bridge_match && interface_match
-                        ? PCV_VPC_NIC_MATCH : PCV_VPC_NIC_MISMATCH;
-                }
-                if (mac) xmlFree(mac);
-                if (bridge) xmlFree(bridge);
-                if (actual_interface_id) xmlFree(actual_interface_id);
-                if (result != PCV_VPC_NIC_MISSING) break;
-            }
-            if (cur->children) g_queue_push_tail(&queue, cur->children);
-        }
-    }
-    xmlFreeDoc(doc);
-    return result;
-}
-
 static gchar *
 _attachment_interface_xml(JsonObject *attachment)
 {
@@ -534,7 +457,7 @@ _attachment_interface_xml(JsonObject *attachment)
     gint bridge_mtu = pcv_bridge_mtu_read(bridge, NULL);
     return pcv_vpc_interface_xml(
         json_object_get_string_member(attachment, "mac_address"),
-        bridge, bridge_mtu);
+        bridge, bridge_mtu, json_object_get_string_member(attachment, "ip_address"));
 }
 
 static const gchar *
@@ -629,6 +552,43 @@ pcv_vpc_bridge_is_managed(const gchar *bridge_name)
 }
 
 gboolean
+pcv_vpc_snapshot_reverted(virConnectPtr conn, virDomainPtr dom, GError **error)
+{
+    PcvVpcStore *s = _store_ref(NULL);
+    char uuid[VIR_UUID_STRING_BUFLEN] = {0};
+    if (!s) return TRUE;
+    const char *vm_name = virDomainGetName(dom);
+    if (virDomainGetUUIDString(dom, uuid) < 0) {
+        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO,
+                    "Snapshot was reverted, but VPC NIC filters could not be checked (VM UUID unavailable)");
+        return FALSE;
+    }
+    g_mutex_lock(&g_mutation_mu);
+    g_autoptr(GError) local = NULL;
+    g_autoptr(JsonArray) attachments = pcv_vpc_store_list_attachments(s, NULL, NULL, &local);
+    g_autoptr(GArray) refs = g_array_new(FALSE, FALSE, sizeof(PcvVpcNicRef));
+    for (guint i = 0; attachments && i < json_array_get_length(attachments); i++) {
+        JsonObject *a = json_array_get_object_element(attachments, i);
+        if (g_strcmp0(json_object_get_string_member(a, "vm_uuid"), uuid) != 0 ||
+            g_strcmp0(json_object_get_string_member_with_default(a, "backend", "linux"), "ovn") == 0 ||
+            g_strcmp0(json_object_get_string_member(a, "state"), "DETACHING") == 0)
+            continue;
+        PcvVpcNicRef ref = { json_object_get_string_member(a, "mac_address"),
+                             json_object_get_string_member(a, "bridge_name"),
+                             json_object_get_string_member(a, "ip_address") };
+        g_array_append_val(refs, ref);
+    }
+    gboolean ok = attachments && pcv_vpc_nic_filter_after_revert(conn, dom, vm_name ? vm_name : uuid,
+        (const PcvVpcNicRef *)(void *)refs->data, refs->len, pcv_vpc_bridge_is_managed, &local);
+    g_mutex_unlock(&g_mutation_mu);
+    if (!ok)
+        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE,
+                    "Snapshot was reverted, but the VPC NIC filter could not be applied; no restart is requested (check the VM power state: a snapshot taken while running may have started it without the filter): %s",
+                    local ? local->message : "unknown");
+    return ok;
+}
+
+gboolean
 pcv_vpc_mac_is_managed(const gchar *mac_address)
 {
     PcvVpcStore *store = _store_ref(NULL);
@@ -674,16 +634,8 @@ pcv_vpc_security_group_sync_vm(const gchar *vm_name, GError **error)
             break;
         }
     }
-    if (ok && ovn_vpc_id) {
-        g_autoptr(JsonObject) vpc = pcv_vpc_store_get_vpc(
-            store, ovn_vpc_id, NULL, error);
-        g_autoptr(JsonArray) attachments = vpc
-            ? pcv_vpc_store_list_attachments(store, ovn_vpc_id, NULL, error) : NULL;
-        ok = vpc && attachments && pcv_vpc_ovn_set_quarantine(vpc, TRUE, error) &&
-             pcv_vpc_ovn_sync_policy(vpc, attachments, FALSE, error);
-        if (!ok && vpc)
-            pcv_vpc_fence_policy_sync_failed(store, ovn_vpc_id, error ? *error : NULL);
-    }
+    if (ok && ovn_vpc_id)
+        ok = pcv_vpc_fence_security_group_sync(store, ovn_vpc_id, error);
     g_mutex_unlock(&g_mutation_mu);
     return ok;
 }
@@ -1224,9 +1176,15 @@ pcv_vpc_attachment_create(const gchar *subnet_id, const gchar *tenant, const gch
     g_autofree gchar *xml = attachment ? _attachment_interface_xml(attachment) : NULL;
     gboolean nic_attached = FALSE;
     gboolean metadata_added = FALSE;
+
+    const gboolean linux_nic = g_strcmp0(backend, "ovn") != 0;
+    if (ok && linux_nic) ok = pcv_vpc_nic_filter_available(conn, error);
     if (ok) { ok = virDomainAttachDeviceFlags(dom, xml, VIR_DOMAIN_AFFECT_CONFIG) == 0; nic_attached = ok;
         if (!ok) { virErrorPtr e = virGetLastError(); g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO,
             "VPC NIC attach 실패: %s", e ? e->message : "unknown"); } }
+    if (ok && linux_nic) ok = pcv_vpc_nic_filter_ensure(conn, dom,
+        json_object_get_string_member(attachment, "mac_address"), json_object_get_string_member(attachment, "bridge_name"),
+        json_object_get_string_member(attachment, "ip_address"), error);
     if (ok) {
         ok = _metadata_add_attachment(dom,
             json_object_get_string_member(attachment, "vpc_id"), subnet_id, aid,
@@ -1311,7 +1269,7 @@ pcv_vpc_attachment_delete(const gchar *id, const gchar *tenant, const gchar *act
     g_autofree gchar *interface_id = a && g_strcmp0(
         json_object_get_string_member_with_default(a, "backend", "linux"), "ovn") == 0
         ? pcv_vpc_ovn_port_name_from_id(id) : NULL;
-    PcvVpcNicMatch nic = ok ? _domain_nic_match(
+    PcvVpcNicMatch nic = ok ? pcv_vpc_nic_match(
         dom, VIR_DOMAIN_XML_INACTIVE,
         json_object_get_string_member(a, "mac_address"),
         _attachment_bridge(a), interface_id,
@@ -1410,7 +1368,7 @@ pcv_vpc_service_unpublish(const gchar *id, const gchar *tenant, GError **error)
 }
 
 static gboolean
-_reconcile_attachment_actual(PcvVpcStore *store, JsonObject *attachment, GError **error)
+_reconcile_attachment_actual(PcvVpcStore *store, JsonObject *attachment, GHashTable *restart_vms, GError **error)
 {
     g_autoptr(JsonObject) subnet = pcv_vpc_store_get_subnet(
         store, json_object_get_string_member(attachment, "subnet_id"), NULL, error);
@@ -1445,7 +1403,7 @@ _reconcile_attachment_actual(PcvVpcStore *store, JsonObject *attachment, GError 
         json_object_get_string_member_with_default(attachment, "backend", "linux"), "ovn") == 0
         ? pcv_vpc_ovn_port_name_from_id(
             json_object_get_string_member(attachment, "id")) : NULL;
-    PcvVpcNicMatch config_match = _domain_nic_match(
+    PcvVpcNicMatch config_match = pcv_vpc_nic_match(
         dom, VIR_DOMAIN_XML_INACTIVE, mac, bridge, interface_id, error);
     gboolean ok = config_match != PCV_VPC_NIC_ERROR &&
                   config_match != PCV_VPC_NIC_MISMATCH;
@@ -1453,15 +1411,22 @@ _reconcile_attachment_actual(PcvVpcStore *store, JsonObject *attachment, GError 
         g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_CONFLICT,
                     "attachment MAC이 다른 persistent bridge를 가리킵니다");
     }
+    const gboolean linux_nic = g_strcmp0(
+        json_object_get_string_member_with_default(attachment, "backend", "linux"), "ovn") != 0;
+    const gchar *ip = json_object_get_string_member(attachment, "ip_address");
     if (ok && config_match == PCV_VPC_NIC_MISSING) {
         g_autofree gchar *xml = _attachment_interface_xml(attachment);
-        if (virDomainAttachDeviceFlags(dom, xml, VIR_DOMAIN_AFFECT_CONFIG) < 0) {
+        if (linux_nic && !pcv_vpc_nic_filter_available(conn, error)) {
+            ok = FALSE;
+        } else if (virDomainAttachDeviceFlags(dom, xml, VIR_DOMAIN_AFFECT_CONFIG) < 0) {
             virErrorPtr e = virGetLastError();
             g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO,
                         "persistent VPC NIC 복구 실패: %s", e ? e->message : "unknown");
             ok = FALSE;
         }
     }
+
+    if (ok && linux_nic) ok = pcv_vpc_nic_filter_ensure(conn, dom, mac, bridge, ip, error);
     if (ok) {
         ok = _metadata_add_attachment(
             dom,
@@ -1479,7 +1444,7 @@ _reconcile_attachment_actual(PcvVpcStore *store, JsonObject *attachment, GError 
         ok = FALSE;
     }
     if (ok && active == 1) {
-        PcvVpcNicMatch live_match = _domain_nic_match(
+        PcvVpcNicMatch live_match = pcv_vpc_nic_match(
             dom, 0, mac, bridge, interface_id, error);
         if (live_match != PCV_VPC_NIC_MATCH) {
             if (live_match == PCV_VPC_NIC_MISSING)
@@ -1489,6 +1454,13 @@ _reconcile_attachment_actual(PcvVpcStore *store, JsonObject *attachment, GError 
                 g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_CONFLICT,
                             "실행 VM의 VPC NIC MAC이 다른 bridge를 가리킵니다");
             ok = FALSE;
+        }
+
+        if (ok && linux_nic && !pcv_vpc_nic_filter_live_ok(dom, mac, ip)) {
+            const gchar *vm_name = json_object_get_string_member(attachment, "vm_name");
+            g_warning("[vpc-nic] VM '%s' attachment %s: 실행 중인 정의에는 필터가 없습니다 — VM 을 완전히 종료하고 다시 시작해야 적용됩니다",
+                      vm_name, json_object_get_string_member(attachment, "id"));
+            g_hash_table_add(restart_vms, g_strdup(vm_name));
         }
     }
     virDomainFree(dom);
@@ -1597,7 +1569,7 @@ pcv_vpc_reconcile(GError **error)
         JsonObject *subnet = json_array_get_object_element(subnets, i);
         const gchar *state = json_object_get_string_member(subnet, "state");
         const gchar *subnet_vpc = json_object_get_string_member(subnet, "vpc_id");
-        if (g_strcmp0(state, "DELETING") == 0 ||
+        if (g_strcmp0(state, "DELETING") == 0 || pcv_vpc_fence_resource_held(subnet) ||
             g_hash_table_contains(ovn_failed, subnet_vpc)) continue;
         g_autoptr(GError) subnet_error = NULL;
         if (_reconcile_subnet_actual(s, subnet, &subnet_error)) continue;
@@ -1614,9 +1586,11 @@ pcv_vpc_reconcile(GError **error)
     g_autoptr(JsonArray) attachments = ok
         ? pcv_vpc_store_list_attachments(s, NULL, NULL, error) : NULL;
     if (ok && !attachments) ok = FALSE;
+    g_autoptr(GHashTable) restart_vms = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (guint i = 0; ok && attachments && i < json_array_get_length(attachments); i++) {
         JsonObject *attachment = json_array_get_object_element(attachments, i);
         const gchar *state = json_object_get_string_member(attachment, "state");
+        if (pcv_vpc_fence_resource_held(attachment)) continue;
         if (g_strcmp0(state, "DETACHING") == 0) {
             degraded = TRUE;
             if (!degraded_message)
@@ -1627,7 +1601,7 @@ pcv_vpc_reconcile(GError **error)
             continue;
         }
         g_autoptr(GError) attachment_error = NULL;
-        if (_reconcile_attachment_actual(s, attachment, &attachment_error)) {
+        if (_reconcile_attachment_actual(s, attachment, restart_vms, &attachment_error)) {
             ok = pcv_vpc_store_set_resource_state(
                 s, "attachments", json_object_get_string_member(attachment, "id"),
                 "ACTIVE", NULL, error);
@@ -1647,6 +1621,8 @@ pcv_vpc_reconcile(GError **error)
                 ok = FALSE;
         }
     }
+    if (g_hash_table_size(restart_vms) > 0)
+        g_warning("[vpc-nic] 다시 시작해야 VPC NIC 필터가 적용되는 VM %u대", g_hash_table_size(restart_vms));
                                                              
     for (guint i = 0; ok && subnets && i < json_array_get_length(subnets); i++) {
         JsonObject *subnet = json_array_get_object_element(subnets, i);
@@ -1683,11 +1659,16 @@ pcv_vpc_reconcile(GError **error)
                 ok = FALSE;
         }
     }
+    if (ok && pcv_vpc_fence_ovn_held(vpcs)) {
+        degraded = TRUE;
+        if (!degraded_message) degraded_message = g_strdup(PCV_VPC_SG_STATE_UNKNOWN_MESSAGE);
+    }
     if (ok) ok = pcv_vpc_fence_full_policy(s, error);
     if (ok) ok = pcv_vpc_fence_reconcile_ovn_clear(s, ovn_failed, error);
     for (guint i = 0; ok && subnets && i < json_array_get_length(subnets); i++) {
         JsonObject *subnet = json_array_get_object_element(subnets, i);
         if (g_strcmp0(json_object_get_string_member(subnet, "state"), "DELETING") != 0 &&
+            !pcv_vpc_fence_resource_held(subnet) &&
             !g_hash_table_contains(ovn_failed, json_object_get_string_member(subnet, "vpc_id")))
             ok = pcv_vpc_store_set_resource_state(
                 s, "subnets", json_object_get_string_member(subnet, "id"),
@@ -1707,7 +1688,9 @@ pcv_vpc_reconcile(GError **error)
     else pcv_vpc_fence_ovn_failed_edges_down(ovn_failed);
     if (ok && degraded) {
         g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE,
-                    "VPC는 fail-closed로 수렴했지만 일부 attachment가 quarantine 상태입니다: %s",
+                    pcv_vpc_fence_ovn_held(vpcs)
+                        ? "VPC reconcile 이 degraded 로 끝났고 OVN VPC 는 건드리지 않았습니다: %s"
+                        : "VPC는 fail-closed로 수렴했지만 일부 attachment가 quarantine 상태입니다: %s",
                     degraded_message ? degraded_message : "unknown");
         ok = FALSE;
     }

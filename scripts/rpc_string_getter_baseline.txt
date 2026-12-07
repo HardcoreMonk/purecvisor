@@ -1,0 +1,40 @@
+# 요청 매개변수 문자열 raw getter 래칫 기준선 () — 파일별 호출 수.
+# 줄이는 방향만 허용한다. 갱신은 scripts/check_rpc_string_getter.py --tighten (값을 올리지 않는다).
+# 새 코드는 pcv_rpc_params_get_string/_opt_string(src/modules/dispatcher/rpc_utils.h)을 쓴다.
+38	src/modules/dispatcher/handler_overlay.c
+26	src/modules/network/network_manager.c
+19	src/modules/dispatcher/handler_container.c
+17	src/modules/dispatcher/handler_accel.c
+14	src/modules/dispatcher/handler_vm_device.c
+13	src/modules/dispatcher/handler_container_net.c
+12	src/modules/dispatcher/handler_backup.c
+12	src/modules/dispatcher/handler_vm_create.c
+12	src/modules/dispatcher/handler_vm_hotplug.c
+11	src/modules/dispatcher/handler_storage.c
+10	src/api/rest_auth_endpoints.c
+9	src/modules/dispatcher/handler_security_group.c
+8	src/modules/dispatcher/handler_template.c
+7	src/modules/dispatcher/handler_vm_admin.c
+7	src/modules/dispatcher/handler_vm_clone.c
+6	src/api/rest_map_compute.c
+6	src/modules/dispatcher/handler_vm_diskio.c
+5	src/modules/dispatcher/handler_vm_ova.c
+4	src/modules/dispatcher/handler_alert.c
+4	src/modules/dispatcher/handler_daemon.c
+4	src/modules/dispatcher/handler_host_query.c
+4	src/modules/dispatcher/handler_vm_lifecycle.c
+3	src/api/dispatcher.c
+3	src/modules/dispatcher/handler_replication_hostkey.c
+3	src/modules/dispatcher/handler_vm_guest.c
+3	src/modules/dispatcher/handler_vm_rename.c
+3	src/modules/network/security_group.c
+2	src/api/ws_server.c
+2	src/modules/dispatcher/handler_container_health.c
+2	src/modules/dispatcher/handler_jobs.c
+2	src/modules/dispatcher/handler_monitor.c
+2	src/modules/dispatcher/handler_snapshot.c
+1	src/api/uds_server.c
+1	src/modules/dispatcher/handler_container_volume.c
+1	src/modules/dispatcher/handler_vm_delete.c
+1	src/modules/dispatcher/handler_vm_start.c
+1	src/modules/dispatcher/handler_vnc.c

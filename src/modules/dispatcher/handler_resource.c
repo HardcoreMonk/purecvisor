@@ -515,8 +515,15 @@ _unreg_vm_object(const ResVmRefs *v, const gchar *owner_tenant)
 
                                                                                            
                                                      
+static gboolean
+_vpc_owned_bridge(const PcvResRef *r, gboolean have_ovn_vpc)
+{
+    return r->kind == PCV_RES_BRIDGE &&
+           (pcv_vpc_bridge_is_managed(r->ref) || (have_ovn_vpc && g_strcmp0(r->ref, "br-int") == 0));
+}
+
 static GPtrArray *
-_collect_unregistered(GPtrArray *scan)
+_collect_unregistered(GPtrArray *scan, gboolean have_ovn_vpc)
 {
     GPtrArray *items = g_ptr_array_new_with_free_func(_unreg_item_free);
     GHashTable *seen = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
@@ -531,7 +538,7 @@ _collect_unregistered(GPtrArray *scan)
             gpointer found = NULL;
             if (!g_hash_table_lookup_extended(seen, key, NULL, &found)) {
                 ResUnregItem *it = NULL;
-                if (!pcv_res_covered(r->kind, r->ref)) {
+                if (!pcv_res_covered(r->kind, r->ref) && !_vpc_owned_bridge(r, have_ovn_vpc)) {
                     it = g_new0(ResUnregItem, 1);
                     it->kind = r->kind;
                     it->ref = g_strdup(r->ref);
@@ -611,12 +618,13 @@ handle_resource_unregistered_list(JsonObject *params, const gchar *rpc_id, UdsSe
     GHashTable *pools = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, (GDestroyNotify)g_ptr_array_unref);
     GError *ve = NULL;
     JsonArray *vpcs = pcv_vpc_list(NULL, &ve);
-    gboolean vpc_ok = vpcs != NULL;
+    gboolean vpc_ok = vpcs != NULL, have_ovn_vpc = FALSE;
     if (!vpcs)
         g_set_error(&e, PCV_RES_ERROR, PCV_RES_ERROR_IO, "cannot list VPCs: %s", ve ? ve->message : "unknown");
     g_clear_error(&ve);
     for (guint i = 0; vpc_ok && i < json_array_get_length(vpcs); i++) {
         JsonObject *vpc = json_array_get_object_element(vpcs, i);
+        have_ovn_vpc |= g_strcmp0(json_object_get_string_member_with_default(vpc, "backend", ""), "ovn") == 0;
         const gchar *vt = json_object_get_string_member_with_default(vpc, "tenant", "");
         GPtrArray *pool = g_hash_table_lookup(pools, vt);
         if (!pool && (pool = pcv_res_pool_list(vt)) != NULL)
@@ -641,7 +649,7 @@ handle_resource_unregistered_list(JsonObject *params, const gchar *rpc_id, UdsSe
         g_hash_table_add(taken, g_strdup(json_object_get_string_member_with_default(row, "name", "")));
     }
     json_array_unref(existing);
-    GPtrArray *items = _collect_unregistered(scan);
+    GPtrArray *items = _collect_unregistered(scan, have_ovn_vpc);
     g_ptr_array_unref(scan);
 
     JsonArray *out = json_array_new();

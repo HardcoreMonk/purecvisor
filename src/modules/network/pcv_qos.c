@@ -32,6 +32,7 @@
    
 #include "api/drain.h"
 #include "modules/network/pcv_qos.h"
+#include "modules/network/pcv_qos_tenant_sweep.h"
 #include "utils/pcv_log.h"
 #include "utils/pcv_spawn.h"
 #include "utils/pcv_validate.h"
@@ -1526,12 +1527,8 @@ pcv_qos_remove_vm(const char *vm_iface, const char *tenant, const char *vm, GErr
         g_free(tenant_cid);
     }
 
-                                                          
-                                         
-                                                      
-                                                  
-                                                       
-                          
+                                                                                                   
+                                                                     
     {
         gchar *class_out = _qos_class_show();
         gboolean still_present = _qos_class_output_has_classid(class_out, vm_cid);
@@ -1570,14 +1567,8 @@ pcv_qos_remove_vm(const char *vm_iface, const char *tenant, const char *vm, GErr
                                                         
               
   
-                                                           
-                                                              
-                                                        
-                                                        
-                                                     
-                                                  
-                                                  
-                
+                                                                                                   
+                                                
   
                                                                     
    
@@ -1669,8 +1660,7 @@ pcv_qos_reconcile_diff(GPtrArray *expected_ids, GPtrArray *actual_ids)
 {
     GPtrArray *diff = g_ptr_array_new_with_free_func(_qos_recon_entry_free);
 
-                                                               
-                                               
+                                                                             
     GHashTable *actual_set = g_hash_table_new(g_str_hash, g_str_equal);
     if (actual_ids)
         for (guint i = 0; i < actual_ids->len; i++)
@@ -1777,6 +1767,29 @@ pcv_qos_set_expected_provider(PcvQosExpectedProvider fn)
     g_mutex_unlock(&g_qos_recon_mu);
 }
 
+                                                                                            
+                                                        
+static GPtrArray *
+_qos_tenant_keep(GPtrArray *expected)
+{
+    GPtrArray *keep = g_ptr_array_new_with_free_func(g_free);
+    for (guint i = 0; i < expected->len; i++)
+        g_ptr_array_add(keep, pcv_qos_tenant_classid(((PcvQosExpectedEntry *)g_ptr_array_index(expected, i))->tenant));
+    GPtrArray *tracked = g_ptr_array_new_with_free_func(g_free);
+    g_mutex_lock(&g_qos_tc_mu);
+    _ensure_tc_tables();
+    GHashTableIter it;
+    gpointer k;
+    g_hash_table_iter_init(&it, g_qos_tenant_refcnt);
+    while (g_hash_table_iter_next(&it, &k, NULL))
+        g_ptr_array_add(tracked, g_strdup(k));
+    g_mutex_unlock(&g_qos_tc_mu);
+    for (guint i = 0; i < tracked->len; i++)
+        g_ptr_array_add(keep, pcv_qos_tenant_classid(g_ptr_array_index(tracked, i)));
+    g_ptr_array_unref(tracked);
+    return keep;
+}
+
    
                                                                
                                                           
@@ -1796,9 +1809,7 @@ pcv_qos_reconcile(GError **error)
     g_mutex_unlock(&g_qos_recon_mu);
 
     if (!provider) {
-                                                      
-                                                  
-                                                   
+                                                                               
         PCV_LOG_WARN(QOS_LOG_DOM,
             "reconcile: expected-provider 미설정 — no-op(부팅 배선 전 안전측, "
             "T5 가 pcv_qos_set_expected_provider() 로 배선 예정)");
@@ -1809,9 +1820,7 @@ pcv_qos_reconcile(GError **error)
     if (!expected_entries)
         expected_entries = g_ptr_array_new();                           
 
-                                                                
-                                                                    
-                     
+                                                                                                      
     GHashTable *by_classid = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
     for (guint i = 0; i < expected_entries->len; i++) {
         PcvQosExpectedEntry *e = g_ptr_array_index(expected_entries, i);
@@ -1838,22 +1847,8 @@ pcv_qos_reconcile(GError **error)
             break;
 
         case PCV_QOS_RECON_ORPHAN: {
-                                                     
-                                                                  
-                                                       
-                                                  
-                                                                   
-                                                          
-                                                               
-                                                 
-                                                          
-                                                          
-                                                    
-                                                     
-                                                        
-                                                          
-                                                              
-                                                     
+                                                                                              
+                                                                                                                     
             guint32 minor = 0;
             if (g_str_has_prefix(ent->classid, "1:"))
                 minor = (guint32)g_ascii_strtoull(ent->classid + 2, NULL, 16);
@@ -1892,8 +1887,7 @@ pcv_qos_reconcile(GError **error)
         case PCV_QOS_RECON_MISSING: {
             PcvQosExpectedEntry *e = g_hash_table_lookup(by_classid, ent->classid);
             if (!e) {
-                                                             
-                                                       
+                                                                         
                 PCV_LOG_WARN(QOS_LOG_DOM,
                     "reconcile: MISSING classid %s 에 대응하는 expected entry 없음"
                     "(내부 불일치) — skip", ent->classid);
@@ -1916,6 +1910,11 @@ pcv_qos_reconcile(GError **error)
         }
         }
     }
+
+    GPtrArray *keep = _qos_tenant_keep(expected_entries);
+    failures += pcv_qos_sweep_tenant_classes(keep);                           
+    pcv_qos_expected_ifaces_remember(expected_entries);
+    g_ptr_array_unref(keep);
 
     g_ptr_array_unref(diff);
     g_ptr_array_unref(actual_ids);
@@ -2163,7 +2162,7 @@ pcv_qos_metrics_tick(void)
         }
                                                                 
                                                             
-        gchar lbl[256];
+        gchar lbl[256];                                                                
         if (!pcv_prom_labels_build(lbl, sizeof(lbl), "tenant", s->tenant, "vm", s->vm, "class", s->classid, NULL)) continue;
         pcv_prom_source_counter_set_labels("purecvisor_qos_class_bytes_total", lbl, (gdouble)s->bytes);
         pcv_prom_source_counter_set_labels("purecvisor_qos_class_drops_total", lbl, (gdouble)s->drops);

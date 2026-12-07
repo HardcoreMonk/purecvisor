@@ -28,6 +28,7 @@
 #include <json-glib/json-glib.h>
 #include <string.h>
 #include "modules/virt/snapshot_compat.h"
+#include "modules/virt/vm_start_capacity.h"
 
                                                               
 
@@ -109,8 +110,7 @@ validate_rollback_params(JsonObject *params)
 static gboolean
 rollback_was_running(int domain_state)
 {
-    return (domain_state == TEST_VIR_DOMAIN_RUNNING ||
-            domain_state == TEST_VIR_DOMAIN_PAUSED);
+    return pcv_vm_start_info_active(domain_state);
 }
 
                                                           
@@ -328,7 +328,12 @@ static void test_rollback_state_shutoff(void) {
 
 static void test_rollback_state_crashed(void) {
                                                    
-    g_assert_false(rollback_was_running(TEST_VIR_DOMAIN_CRASHED));
+    g_assert_true(rollback_was_running(TEST_VIR_DOMAIN_CRASHED));
+}
+
+static void test_rollback_state_pmsuspended(void) {
+
+    g_assert_true(rollback_was_running(TEST_VIR_DOMAIN_PMSUSPENDED));
 }
 
                                                                  
@@ -385,7 +390,26 @@ static void test_zfs_token_boundary_129(void) {
      
                                                                     
 
+#include "api/uds_server.h"
+#include "modules/dispatcher/handler_snapshot.h"
+const gchar *pcv_test_last_uds_response(void);
+
+static void
+test_delete_all_rejects_non_string_prefix(void)
+{
+    static const gchar *const bad[] = {"7", "true", "{}", "[\"a\"]"};
+    for (guint i = 0; i < G_N_ELEMENTS(bad); i++) {
+        g_autofree gchar *text = g_strdup_printf("{\"name\":\"vm-pcv-nosuch\",\"prefix\":%s}", bad[i]);
+        g_autoptr(JsonParser) parser = json_parser_new();
+        g_assert_true(json_parser_load_from_data(parser, text, -1, NULL));
+        handle_vm_snapshot_delete_all(json_node_get_object(json_parser_get_root(parser)), "1", NULL, NULL);
+        if (!strstr(pcv_test_last_uds_response(), "-32602") || !strstr(pcv_test_last_uds_response(), "prefix"))
+            g_error("%s: expected -32602 prefix, got %s", bad[i], pcv_test_last_uds_response());
+    }
+}
+
 void test_snapshot_rollback_register(void) {
+    g_test_add_func("/snapshot/delete_all/rejects_non_string_prefix", test_delete_all_rejects_non_string_prefix);
     g_test_add_func("/snapshot/create/invtsc_offline_contract",
                     test_snapshot_invtsc_offline_contract);
                     
@@ -431,6 +455,8 @@ void test_snapshot_rollback_register(void) {
                     test_rollback_state_shutoff);
     g_test_add_func("/snapshot/rollback/state_crashed",
                     test_rollback_state_crashed);
+    g_test_add_func("/snapshot/rollback/state_pmsuspended",
+                    test_rollback_state_pmsuspended);
 
                            
     g_test_add_func("/snapshot/rollback/zfs_dataset_path",

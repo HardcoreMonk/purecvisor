@@ -56,6 +56,8 @@
 #include "api/uds_server.h"
 #include "modules/dispatcher/handler_vm_start.h"                                                     
 #include "modules/dispatcher/rpc_utils.h"
+#include "modules/network/vpc/vpc_manager.h"
+#include "modules/resource/resource_gate.h"
 #include "modules/core/vm_state.h"
 #include "modules/core/cpu_allocator.h"
 #include "modules/virt/virt_conn_pool.h"
@@ -1284,11 +1286,27 @@ void handle_vm_start_request(JsonObject *params, const gchar *rpc_id, UdsServer 
         if (requested >= 1 && requested <= (gint64)G_MAXUINT)
             vcpu_count = (guint)requested;
     }
+
+    JsonNode *bridge_node = json_object_get_member(params, "bridge_name");
+    const gchar *bridge_name = !bridge_node ? ""
+        : (JSON_NODE_HOLDS_VALUE(bridge_node) && json_node_get_value_type(bridge_node) == G_TYPE_STRING)
+            ? json_node_get_string(bridge_node) : NULL;
+    if (!bridge_name || (*bridge_name && !pcv_validate_bridge_name(bridge_name))) {
+        gchar *err_resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "Invalid bridge name");
+        pure_uds_server_send_response(server, connection, err_resp); g_free(err_resp); return;
+    }
+    if (*bridge_name && pcv_vpc_bridge_is_managed(bridge_name)) {
+        gchar *err_resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_CONFLICT,
+            "VPC-managed NICs must be attached through vpc.attachment.create");
+        pure_uds_server_send_response(server, connection, err_resp); g_free(err_resp); return;
+    }
+    if (*bridge_name && !pcv_res_gate(params, connection, "vm.start", "bridge_name", PCV_RES_BRIDGE, bridge_name,
+                                      NULL, NULL, rpc_id, server)) return;
     PcvVmStartRequest req = {
         .vm_id = json_object_get_string_member(params, "vm_id"),
         .numa_node = json_object_has_member(params, "numa_node") ? json_object_get_int_member(params, "numa_node") : 0,
         .vcpu_count = vcpu_count,
-        .bridge_name = json_object_has_member(params, "bridge_name") ? json_object_get_string_member(params, "bridge_name") : "",
+        .bridge_name = bridge_name,
         .origin = "vm.start",
     };
                                                               

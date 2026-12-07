@@ -416,6 +416,11 @@ gchar *pcv_rbac_issue_tokens(const gchar *username,
 
                                                             
 
+gchar *pcv_rbac_issue_tokens_from(const gchar *username,
+                                  const gchar *expected_identity_nonce,
+                                  const gchar *client_ip,
+                                  gchar      **out_refresh_token,
+                                  GError     **error);
    
                           
                                                           

@@ -297,6 +297,10 @@ _append_host_and_guard(GString *s, GPtrArray *subnets,
             "add rule bridge pcv_vpc_guard source_guard ibrname \"%s\" "
             "ip saddr 0.0.0.0 udp sport 68 udp dport 67 accept\n",
             subnet->bridge_name);
+
+        g_string_append_printf(s,
+            "add rule bridge pcv_vpc_guard source_guard ibrname \"%s\" udp dport 68 drop\n",
+            subnet->bridge_name);
         for (guint j = 0; subnet->attachments && j < subnet->attachments->len; j++) {
             PcvVpcPolicyAttachment *a = g_ptr_array_index(subnet->attachments, j);
             g_string_append_printf(s,
@@ -308,11 +312,10 @@ _append_host_and_guard(GString *s, GPtrArray *subnets,
                 subnet->bridge_name, a->mac_address, a->ip_address,
                 subnet->bridge_name, a->mac_address, a->mac_address, a->ip_address);
         }
+
         g_string_append_printf(s,
-            "add rule bridge pcv_vpc_guard source_guard ibrname \"%s\" ether type ip drop\n"
-            "add rule bridge pcv_vpc_guard source_guard ibrname \"%s\" ether type arp drop\n"
-            "add rule bridge pcv_vpc_guard source_guard ibrname \"%s\" ether type ip6 drop\n",
-            subnet->bridge_name, subnet->bridge_name, subnet->bridge_name);
+            "add rule bridge pcv_vpc_guard source_guard ibrname \"%s\" drop\n",
+            subnet->bridge_name);
     }
 
                                                                                

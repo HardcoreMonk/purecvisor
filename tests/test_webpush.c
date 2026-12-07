@@ -651,6 +651,41 @@ test_shutdown_bounded(void)
 
   
                                            
+static void
+test_send_rechecks_endpoint(void)
+{
+    WpFix   f   = {0};
+    GError *err = NULL;
+    _fix_up(&f, 201);
+    g_assert_true(pcv_webpush_subscribe("alice", T_EP_A, T_P256DH, T_AUTH, &err));
+    g_assert_true(pcv_webpush_subscribe("bob", T_EP_B, T_P256DH, T_AUTH, &err));
+    g_assert_no_error(err);
+
+    sqlite3 *db = NULL;
+    g_assert_cmpint(sqlite3_open(f.db, &db), ==, SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    g_assert_cmpint(sqlite3_exec(db, "UPDATE subscriptions SET endpoint='https://127.0.0.1/blocked'"
+                                     " WHERE username='alice'", NULL, NULL, NULL), ==, SQLITE_OK);
+    g_assert_cmpint(sqlite3_changes(db), ==, 1);
+
+    pcv_webpush_notify("cpu", TRUE, "CPU 95%");
+    g_assert_true(pcv_webpush_wait_idle());
+    g_assert_cmpuint(_hook_calls(), ==, 1);
+
+    sqlite3_stmt *st = NULL;
+    g_assert_cmpint(sqlite3_prepare_v2(db, "SELECT username, fail_count, last_ok_at > 0 FROM subscriptions"
+                                           " ORDER BY username", -1, &st, NULL), ==, SQLITE_OK);
+    g_assert_cmpint(sqlite3_step(st), ==, SQLITE_ROW);
+    g_assert_cmpstr((const char *)sqlite3_column_text(st, 0), ==, "alice");
+    g_assert_cmpint(sqlite3_column_int(st, 1), ==, 1);
+    g_assert_cmpint(sqlite3_column_int(st, 2), ==, 0);
+    g_assert_cmpint(sqlite3_step(st), ==, SQLITE_ROW);
+    g_assert_cmpint(sqlite3_column_int(st, 1), ==, 0);
+    g_assert_cmpint(sqlite3_column_int(st, 2), ==, 1);
+    sqlite3_finalize(st);
+    sqlite3_close(db);
+    _fix_down(&f);
+}
   
                                                
                                                    
@@ -1192,6 +1227,7 @@ test_webpush_register(void)
     g_test_add_func("/webpush/vapid_rotate", test_vapid_rotate);
     g_test_add_func("/webpush/remove_user_cascade", test_remove_user_cascade);
     g_test_add_func("/webpush/prune_aba_rowid_reuse", test_prune_aba_rowid_reuse);
+    g_test_add_func("/webpush/send_rechecks_endpoint", test_send_rechecks_endpoint);
     g_test_add_func("/webpush/shutdown_bounded", test_shutdown_bounded);
                                                             
     g_test_add_func("/webpush/rbac_policy", test_rbac_policy);

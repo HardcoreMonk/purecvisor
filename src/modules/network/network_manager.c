@@ -120,6 +120,7 @@
 #include <unistd.h>
 
 #include "modules/network/network_manager.h"
+#include "modules/network/network_record.h"
 #include "../../utils/pcv_validate.h"
 #include "modules/dispatcher/rpc_utils.h"
 #include "modules/dispatcher/poll_async.h"                                        
@@ -131,6 +132,8 @@
 #include "modules/network/pcv_qos.h"                                                   
 #include "modules/network/network_qos_rules.h"                              
 #include "modules/network/iface_guard.h"                                 
+#include "modules/network/nm_uplink.h"
+#include "modules/network/physical_bridge_state.h"
 #include "modules/network/vpc/vpc_manager.h"                                   
 #include "modules/network/pcv_shared_bridge.h"                                        
 #include "bpf/pcv_shared_bridge.h"                                                   
@@ -215,32 +218,7 @@ static GMutex      g_net_inflight_mu;
                                                                   
 static GMutex      g_physical_bridge_mu;
 
-#define PCV_PHYSICAL_NETWORK_STATE_DIR "/var/lib/purecvisor/networks"
-#define PCV_PHYSICAL_NETWORK_STATE_VERSION 2
 
-typedef struct {
-    gchar *bridge_name;
-    gchar *physical_if;
-    gchar *uplink_mode;
-    gchar *phase;
-    gchar *physical_mac;
-    gchar *portal_bridge_if;
-    gchar *portal_if;
-    gchar *bpf_sha256;
-    gint mtu;
-    gboolean physical_was_up;
-    gboolean promisc_was_on;
-    guint32 generation;
-} PcvPhysicalBridgeState;
-
-static void _physical_state_clear(PcvPhysicalBridgeState *state);
-static gboolean _physical_state_load_at(const gchar *state_dir,
-                                        const gchar *bridge_name,
-                                        PcvPhysicalBridgeState *state,
-                                        GError **error);
-static gboolean _physical_state_remove_at(const gchar *state_dir,
-                                          const gchar *bridge_name,
-                                          GError **error);
 static gboolean _physical_detach_restore_at(const gchar *bridge_name,
                                             const gchar *physical_if,
                                             gboolean was_up,
@@ -744,10 +722,10 @@ pcv_network_bridge_delete_at(const gchar *bridge_name,
         return FALSE;
     }
 
-    gchar *pid_path  = g_strdup_printf(PCV_NETWORK_RUNDIR "/dnsmasq-%s.pid",    bridge_name);
-    gchar *conf_path = g_strdup_printf(PCV_NETWORK_RUNDIR "/dnsmasq-%s.conf",   bridge_name);
-    gchar *lease_path= g_strdup_printf(PCV_NETWORK_RUNDIR "/dnsmasq-%s.leases", bridge_name);
-    gchar *meta_path = g_strdup_printf(PCV_NETWORK_RUNDIR "/dnsmasq-%s.meta",   bridge_name);
+    gchar *pid_path  = g_strdup_printf("%s/dnsmasq-%s.pid", pcv_network_rundir(), bridge_name);
+    gchar *conf_path = g_strdup_printf("%s/dnsmasq-%s.conf", pcv_network_rundir(), bridge_name);
+    gchar *lease_path= g_strdup_printf("%s/dnsmasq-%s.leases", pcv_network_rundir(), bridge_name);
+    gchar *meta_path = g_strdup_printf("%s/dnsmasq-%s.meta", pcv_network_rundir(), bridge_name);
                                                          
                                                
     GError *dhcp_stop_error = NULL;
@@ -757,8 +735,8 @@ pcv_network_bridge_delete_at(const gchar *bridge_name,
                      dhcp_stop_error ? dhcp_stop_error->message : "unknown");
         g_clear_error(&dhcp_stop_error);
     }
-    remove(conf_path); remove(pid_path); remove(lease_path); remove(meta_path);
-    g_free(pid_path); g_free(conf_path); g_free(lease_path); g_free(meta_path);
+    remove(conf_path); remove(pid_path); remove(lease_path);
+    g_free(pid_path); g_free(conf_path); g_free(lease_path);
 
                                                  
                                                          
@@ -780,65 +758,30 @@ pcv_network_bridge_delete_at(const gchar *bridge_name,
 
     const gchar *del_argv[] = {"ip","link","delete",bridge_name,"type","bridge",NULL};
     gchar *std_err = NULL;
-    pcv_spawn_sync(del_argv, NULL, &std_err, error);
+
+    GError *del_error = NULL;
+    const gboolean deleted = pcv_spawn_sync(del_argv, NULL, &std_err, &del_error);
+    g_free(std_err);
+    if (!deleted) {
+        const gchar *msg = del_error && del_error->message ? del_error->message : "";
 
                              
-                                                             
-                                                                     
-    if (error && *error) {
-        const gchar *msg = (*error)->message ? (*error)->message : "";
-                                                    
-                                                          
-        if (strstr(msg, "Cannot find device") || strstr(msg, "does not exist")) {
-                                            
-            g_error_free(*error);
-            *error = NULL;
-        } else {
-            g_free(std_err);
+        if (!strstr(msg, "Cannot find device") && !strstr(msg, "does not exist")) {
+            g_propagate_error(error, del_error);
+            g_free(meta_path);
             return FALSE;
         }
+        g_clear_error(&del_error);
     }
 
-    g_free(std_err);
+    remove(meta_path);
+    g_free(meta_path);
     return TRUE;
 }
 
 gboolean network_bridge_delete(const gchar *bridge_name, GError **error)
 {
     return pcv_network_bridge_delete_at(bridge_name, NULL, error);
-}
-
-                                                          
-  
-                                              
-                                                   
-                               
-  
-                                    
-                                                     
-  
-                          
-                                                  
-                                                                
-                                                                      
-                                                                
-                                                        
-static void _network_meta_save(const gchar *bridge_name, const gchar *mode, const gchar *cidr) {
-    gchar *meta_path = g_strdup_printf(PCV_NETWORK_RUNDIR "/dnsmasq-%s.meta", bridge_name);
-    gchar *content   = g_strdup_printf(
-        "{\"mode\":\"%s\",\"cidr\":\"%s\"}",
-        mode  ? mode  : "nat",
-        cidr  ? cidr  : "");
-    if (g_file_set_contents(meta_path, content, -1, NULL)) {
-                                                                 
-                                                  
-        if (chmod(meta_path, 0600) != 0) {
-            PCV_LOG_WARN("network", "chmod 0600 failed on %s: %s",
-                         meta_path, g_strerror(errno));
-        }
-    }
-    g_free(meta_path);
-    g_free(content);
 }
 
    
@@ -870,393 +813,14 @@ static void _network_meta_save(const gchar *bridge_name, const gchar *mode, cons
                                                  
                                                      
                                                 
-void pcv_network_meta_save(const gchar *bridge_name, const gchar *mode, const gchar *cidr) {
-    _network_meta_save(bridge_name, mode, cidr);
-}
-
-static gchar *_physical_state_path(const gchar *state_dir, const gchar *bridge_name)
-{
-    gchar *filename = g_strdup_printf("%s.json", bridge_name);
-    gchar *path = g_build_filename(state_dir, filename, NULL);
-    g_free(filename);
-    return path;
-}
 
                                                                         
                                                 
                                                                         
                                                 
-gboolean
-pcv_network_live_l3_mutation_allowed_at(const gchar *bridge_name,
-                                        const gchar *state_dir,
-                                        const gchar *sysfs_net_root,
-                                        gchar **reason_out)
-{
-    g_return_val_if_fail(reason_out != NULL, FALSE);
-    const gchar *desired_dir = state_dir ? state_dir : PCV_PHYSICAL_NETWORK_STATE_DIR;
-    const gchar *sysroot = sysfs_net_root ? sysfs_net_root : "/sys/class/net";
-    *reason_out = NULL;
-    if (!pcv_validate_bridge_name(bridge_name)) {
-        *reason_out = g_strdup("invalid bridge name for live L3 mutation");
-        return FALSE;
-    }
 
-    gchar *state_path = _physical_state_path(desired_dir, bridge_name);
-    GStatBuf state_stat = {0};
-    if (g_lstat(state_path, &state_stat) == 0) {
-        *reason_out = g_strdup(
-            "physical bridge live L3 mutation is disabled; delete and recreate safely");
-        g_free(state_path);
-        return FALSE;
-    }
-    gint state_errno = errno;
-    g_free(state_path);
-    if (state_errno != ENOENT) {
-        *reason_out = g_strdup_printf(
-            "cannot inspect physical bridge desired state: %s",
-            g_strerror(state_errno));
-        return FALSE;
-    }
 
-    gchar *bridge_kind = g_build_filename(sysroot, bridge_name, "bridge", NULL);
-    GStatBuf bridge_stat = {0};
-    if (g_lstat(bridge_kind, &bridge_stat) != 0) {
-        gint saved_errno = errno;
-        *reason_out = saved_errno == ENOENT
-            ? g_strdup("network bridge does not exist")
-            : g_strdup_printf("cannot inspect network bridge: %s",
-                              g_strerror(saved_errno));
-        g_free(bridge_kind);
-        return FALSE;
-    }
-    if (!S_ISDIR(bridge_stat.st_mode)) {
-        *reason_out = g_strdup("target is not a Linux bridge");
-        g_free(bridge_kind);
-        return FALSE;
-    }
-    g_free(bridge_kind);
 
-    gchar *host_uplink = NULL;
-    GError *uplink_error = NULL;
-    if (!pcv_network_bridge_has_host_uplink_at(
-            bridge_name, sysfs_net_root, &host_uplink, &uplink_error)) {
-        *reason_out = g_strdup(uplink_error ? uplink_error->message
-                                            : "cannot inspect bridge uplinks");
-        g_clear_error(&uplink_error);
-        return FALSE;
-    }
-    if (host_uplink) {
-        *reason_out = g_strdup_printf(
-            "bridge has host uplink '%s'; live L3 mutation is disabled",
-            host_uplink);
-        g_free(host_uplink);
-        return FALSE;
-    }
-    return TRUE;
-}
-
-static void _physical_state_clear(PcvPhysicalBridgeState *state)
-{
-    if (!state) return;
-    g_clear_pointer(&state->bridge_name, g_free);
-    g_clear_pointer(&state->physical_if, g_free);
-    g_clear_pointer(&state->uplink_mode, g_free);
-    g_clear_pointer(&state->phase, g_free);
-    g_clear_pointer(&state->physical_mac, g_free);
-    g_clear_pointer(&state->portal_bridge_if, g_free);
-    g_clear_pointer(&state->portal_if, g_free);
-    g_clear_pointer(&state->bpf_sha256, g_free);
-    state->mtu = 0;
-    state->physical_was_up = FALSE;
-    state->promisc_was_on = FALSE;
-    state->generation = 0;
-}
-
-static gboolean
-_physical_state_save_full_at(const gchar *state_dir,
-                             const PcvPhysicalBridgeState *state,
-                             GError **error)
-{
-    if (!state_dir || !*state_dir || !state
-        || !pcv_validate_bridge_name(state->bridge_name)
-        || !pcv_validate_iface_name(state->physical_if)
-        || (g_strcmp0(state->uplink_mode, "dedicated") != 0
-            && g_strcmp0(state->uplink_mode, "shared") != 0)
-        || !state->phase || !*state->phase) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "invalid physical bridge desired-state parameters");
-        return FALSE;
-    }
-    if (g_mkdir_with_parents(state_dir, 0700) != 0 || chmod(state_dir, 0700) != 0) {
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
-                    "cannot prepare physical network state directory '%s': %s",
-                    state_dir, g_strerror(errno));
-        return FALSE;
-    }
-
-    JsonBuilder *builder = json_builder_new();
-    json_builder_begin_object(builder);
-    json_builder_set_member_name(builder, "schema_version");
-    json_builder_add_int_value(builder, PCV_PHYSICAL_NETWORK_STATE_VERSION);
-    json_builder_set_member_name(builder, "kind");
-    json_builder_add_string_value(builder, "physical-bridge");
-    json_builder_set_member_name(builder, "phase");
-    json_builder_add_string_value(builder, state->phase);
-    json_builder_set_member_name(builder, "bridge");
-    json_builder_add_string_value(builder, state->bridge_name);
-    json_builder_set_member_name(builder, "mode");
-    json_builder_add_string_value(builder, "bridge");
-    json_builder_set_member_name(builder, "uplink_mode");
-    json_builder_add_string_value(builder, state->uplink_mode);
-    json_builder_set_member_name(builder, "physical_if");
-    json_builder_add_string_value(builder, state->physical_if);
-    json_builder_set_member_name(builder, "physical_mac");
-    json_builder_add_string_value(builder, state->physical_mac ? state->physical_mac : "");
-    json_builder_set_member_name(builder, "mtu");
-    json_builder_add_int_value(builder, state->mtu > 0 ? state->mtu : 1500);
-    json_builder_set_member_name(builder, "physical_was_up");
-    json_builder_add_boolean_value(builder, state->physical_was_up);
-    json_builder_set_member_name(builder, "promisc_was_on");
-    json_builder_add_boolean_value(builder, state->promisc_was_on);
-    json_builder_set_member_name(builder, "dataplane");
-    json_builder_add_string_value(builder,
-        g_strcmp0(state->uplink_mode, "shared") == 0 ? "tc-bpf-portal" : "linux-bridge-port");
-    json_builder_set_member_name(builder, "bpf_revision");
-    json_builder_add_int_value(builder,
-        g_strcmp0(state->uplink_mode, "shared") == 0 ? PCV_SHARED_BPF_REVISION : 0);
-    json_builder_set_member_name(builder, "bpf_sha256");
-    json_builder_add_string_value(builder, state->bpf_sha256 ? state->bpf_sha256 : "");
-    json_builder_set_member_name(builder, "generation");
-    json_builder_add_int_value(builder, state->generation);
-    json_builder_set_member_name(builder, "portal_bridge_if");
-    json_builder_add_string_value(builder,
-                                  state->portal_bridge_if ? state->portal_bridge_if : "");
-    json_builder_set_member_name(builder, "portal_if");
-    json_builder_add_string_value(builder, state->portal_if ? state->portal_if : "");
-    json_builder_set_member_name(builder, "tc_priority");
-    json_builder_add_int_value(builder, PCV_SHARED_TC_PRIORITY);
-    json_builder_set_member_name(builder, "tc_handle_phys_ingress");
-    json_builder_add_int_value(builder, PCV_SHARED_TC_HANDLE_PHYS_INGRESS);
-    json_builder_set_member_name(builder, "tc_handle_phys_egress");
-    json_builder_add_int_value(builder, PCV_SHARED_TC_HANDLE_PHYS_EGRESS);
-    json_builder_set_member_name(builder, "tc_handle_portal");
-    json_builder_add_int_value(builder, PCV_SHARED_TC_HANDLE_PORTAL);
-    json_builder_end_object(builder);
-    JsonNode *root = json_builder_get_root(builder);
-    JsonGenerator *generator = json_generator_new();
-    json_generator_set_root(generator, root);
-    gsize data_len = 0;
-    gchar *data = json_generator_to_data(generator, &data_len);
-
-    gchar *target = _physical_state_path(state_dir, state->bridge_name);
-    gchar *tmp_template = g_build_filename(state_dir, ".physical-bridge-XXXXXX", NULL);
-    gint fd = g_mkstemp_full(tmp_template, O_RDWR | O_CLOEXEC, 0600);
-    gboolean ok = FALSE;
-    if (fd < 0) {
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
-                    "cannot create desired-state temporary file: %s", g_strerror(errno));
-        goto out;
-    }
-    gsize written = 0;
-    while (written < data_len) {
-        ssize_t n = write(fd, data + written, data_len - written);
-        if (n < 0 && errno == EINTR) continue;
-        if (n <= 0) {
-            g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
-                        "cannot write physical bridge desired state: %s", g_strerror(errno));
-            goto close_out;
-        }
-        written += (gsize)n;
-    }
-    if (fsync(fd) != 0) {
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
-                    "cannot sync physical bridge desired state: %s", g_strerror(errno));
-        goto close_out;
-    }
-    if (close(fd) != 0) {
-        fd = -1;
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
-                    "cannot close physical bridge desired state: %s", g_strerror(errno));
-        goto out;
-    }
-    fd = -1;
-    if (g_rename(tmp_template, target) != 0) {
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(errno),
-                    "cannot commit physical bridge desired state: %s", g_strerror(errno));
-        goto out;
-    }
-    gint dir_fd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd < 0 || fsync(dir_fd) != 0) {
-        gint saved_errno = errno;
-        if (dir_fd >= 0) close(dir_fd);
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved_errno),
-                    "cannot sync physical network state directory: %s",
-                    g_strerror(saved_errno));
-        goto out;
-    }
-    close(dir_fd);
-    ok = TRUE;
-    goto out;
-
-close_out:
-    close(fd);
-    fd = -1;
-out:
-    if (!ok) g_unlink(tmp_template);
-    g_free(target);
-    g_free(tmp_template);
-    g_free(data);
-    g_object_unref(generator);
-    json_node_free(root);
-    g_object_unref(builder);
-    return ok;
-}
-
-gboolean
-pcv_network_physical_state_save_at(const gchar *state_dir,
-                                   const gchar *bridge_name,
-                                   const gchar *physical_if,
-                                   gint mtu,
-                                   gboolean physical_was_up,
-                                   GError **error)
-{
-    PcvPhysicalBridgeState state = {
-        .bridge_name = (gchar *)bridge_name,
-        .physical_if = (gchar *)physical_if,
-        .uplink_mode = "dedicated",
-        .phase = "active",
-        .mtu = mtu,
-        .physical_was_up = physical_was_up,
-    };
-    return _physical_state_save_full_at(state_dir, &state, error);
-}
-
-static gboolean
-_physical_state_load_at(const gchar *state_dir,
-                        const gchar *bridge_name,
-                        PcvPhysicalBridgeState *state,
-                        GError **error)
-{
-    memset(state, 0, sizeof(*state));
-    if (!pcv_validate_bridge_name(bridge_name)) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
-                    "invalid bridge name in desired state");
-        return FALSE;
-    }
-    gchar *path = _physical_state_path(state_dir, bridge_name);
-    JsonParser *parser = json_parser_new();
-    gboolean ok = FALSE;
-    if (!json_parser_load_from_file(parser, path, error)) goto out;
-    JsonNode *root = json_parser_get_root(parser);
-    if (!root || !JSON_NODE_HOLDS_OBJECT(root)) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                    "physical bridge desired state is not a JSON object");
-        goto out;
-    }
-    JsonObject *obj = json_node_get_object(root);
-    gboolean legacy_v1 = json_object_has_member(obj, "version")
-                         && !json_object_has_member(obj, "schema_version");
-    if ((!legacy_v1 && !json_object_has_member(obj, "schema_version"))
-        || !json_object_has_member(obj, "bridge")
-        || !json_object_has_member(obj, "mode")
-        || !json_object_has_member(obj, "physical_if")
-        || !json_object_has_member(obj, "mtu")
-        || !json_object_has_member(obj, "physical_was_up")) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                    "physical bridge desired state is incomplete");
-        goto out;
-    }
-    gint version = (gint)json_object_get_int_member(
-        obj, legacy_v1 ? "version" : "schema_version");
-    const gchar *stored_bridge = json_object_get_string_member(obj, "bridge");
-    const gchar *mode = json_object_get_string_member(obj, "mode");
-    const gchar *physical_if = json_object_get_string_member(obj, "physical_if");
-    gint mtu = (gint)json_object_get_int_member(obj, "mtu");
-    if ((legacy_v1 ? version != 1 : version != PCV_PHYSICAL_NETWORK_STATE_VERSION)
-        || g_strcmp0(stored_bridge, bridge_name) != 0
-        || g_strcmp0(mode, "bridge") != 0
-        || !pcv_validate_iface_name(physical_if)
-        || mtu < 68 || mtu > 9216) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                    "physical bridge desired state failed schema validation");
-        goto out;
-    }
-    state->bridge_name = g_strdup(stored_bridge);
-    state->physical_if = g_strdup(physical_if);
-    state->uplink_mode = g_strdup(legacy_v1 ? "dedicated"
-        : json_object_get_string_member_with_default(obj, "uplink_mode", ""));
-    state->phase = g_strdup(legacy_v1 ? "active"
-        : json_object_get_string_member_with_default(obj, "phase", ""));
-    state->mtu = mtu;
-    state->physical_was_up = json_object_get_boolean_member(obj, "physical_was_up");
-    state->promisc_was_on = !legacy_v1
-        && json_object_get_boolean_member_with_default(obj, "promisc_was_on", FALSE);
-    state->physical_mac = g_strdup(legacy_v1 ? ""
-        : json_object_get_string_member_with_default(obj, "physical_mac", ""));
-    state->portal_bridge_if = g_strdup(legacy_v1 ? ""
-        : json_object_get_string_member_with_default(obj, "portal_bridge_if", ""));
-    state->portal_if = g_strdup(legacy_v1 ? ""
-        : json_object_get_string_member_with_default(obj, "portal_if", ""));
-    state->bpf_sha256 = g_strdup(legacy_v1 ? ""
-        : json_object_get_string_member_with_default(obj, "bpf_sha256", ""));
-    state->generation = legacy_v1 ? 0
-        : (guint32)json_object_get_int_member_with_default(obj, "generation", 0);
-
-    gboolean shared = g_strcmp0(state->uplink_mode, "shared") == 0;
-    gboolean dedicated = g_strcmp0(state->uplink_mode, "dedicated") == 0;
-    if ((!shared && !dedicated)
-        || (g_strcmp0(state->phase, "preparing") != 0
-            && g_strcmp0(state->phase, "active") != 0)
-        || (shared
-            && (!pcv_validate_mac(state->physical_mac)
-                || !pcv_validate_iface_name(state->portal_bridge_if)
-                || !pcv_validate_iface_name(state->portal_if)
-                || strlen(state->bpf_sha256) != 64
-                || state->generation == 0))) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_DATA,
-                    "physical bridge desired state failed uplink schema validation");
-        goto out;
-    }
-    ok = TRUE;
-out:
-    if (!ok) _physical_state_clear(state);
-    g_object_unref(parser);
-    g_free(path);
-    return ok;
-}
-
-static gboolean
-_physical_state_remove_at(const gchar *state_dir,
-                          const gchar *bridge_name,
-                          GError **error)
-{
-    gchar *path = _physical_state_path(state_dir, bridge_name);
-    if (g_unlink(path) != 0) {
-        gint saved_errno = errno;
-        if (saved_errno == ENOENT) {
-            g_free(path);
-            return TRUE;
-        }
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved_errno),
-                    "cannot remove physical bridge desired state '%s': %s",
-                    path, g_strerror(saved_errno));
-        g_free(path);
-        return FALSE;
-    }
-    g_free(path);
-
-    gint dir_fd = open(state_dir, O_RDONLY | O_DIRECTORY | O_CLOEXEC);
-    if (dir_fd < 0 || fsync(dir_fd) != 0) {
-        gint saved_errno = errno;
-        if (dir_fd >= 0) close(dir_fd);
-        g_set_error(error, G_IO_ERROR, g_io_error_from_errno(saved_errno),
-                    "cannot sync physical network state deletion: %s",
-                    g_strerror(saved_errno));
-        return FALSE;
-    }
-    close(dir_fd);
-    return TRUE;
-}
 
 static gboolean _set_iface_admin_state(const gchar *iface, gboolean up, GError **error)
 {
@@ -1626,7 +1190,12 @@ pcv_network_physical_bridge_create_at(const gchar *bridge_name,
     if (!pcv_network_iface_preflight_dedicated(physical_if, sysfs_net_root, proc_root,
                                                &was_up, error))
         goto out;
-    if (!network_bridge_create(bridge_name, NULL, mtu, error)) goto out;
+
+    PcvNmView *nm_view = pcv_nm_uplink_view_take_for(state_dir);
+    gboolean nm_allowed = pcv_nm_uplink_view_allows(nm_view, physical_if, error);
+    pcv_nm_uplink_view_free(nm_view);
+    if (!nm_allowed) goto out;
+    if (!network_bridge_create(bridge_name, NULL, mtu, error)) goto rollback;
     bridge_created = TRUE;
     bind_started = TRUE;
     if (!network_bridge_bind_physical(bridge_name, physical_if, error)) goto rollback;
@@ -1679,20 +1248,20 @@ _physical_detach_restore_at(const gchar *bridge_name,
         g_free(master);
         return FALSE;
     }
-    if (master) {
-        const gchar *argv[] = {"ip", "link", "set", physical_if, "nomaster", NULL};
-        gchar *std_err = NULL;
-        if (!pcv_spawn_sync(argv, NULL, &std_err, error)) {
-            if (error && !*error)
-                g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                            "cannot detach interface '%s': %s", physical_if,
-                            std_err ? std_err : "unknown");
-            g_free(std_err);
-            g_free(master);
-            return FALSE;
-        }
+
+    if (!master) return TRUE;
+    const gchar *argv[] = {"ip", "link", "set", physical_if, "nomaster", NULL};
+    gchar *std_err = NULL;
+    if (!pcv_spawn_sync(argv, NULL, &std_err, error)) {
+        if (error && !*error)
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                        "cannot detach interface '%s': %s", physical_if,
+                        std_err ? std_err : "unknown");
         g_free(std_err);
+        g_free(master);
+        return FALSE;
     }
+    g_free(std_err);
     g_free(master);
     return _set_iface_admin_state(physical_if, was_up, error);
 }
@@ -1930,7 +1499,7 @@ _shared_bridge_reconcile(PcvPhysicalBridgeState *state,
     g_free(state->bpf_sha256);
     state->bpf_sha256 = g_strdup(pcv_shared_bridge_bpf_sha256());
     if (!_physical_state_save_full_at(desired_dir, state, error)) return FALSE;
-    if (production_view) _network_meta_save(state->bridge_name, "bridge", NULL);
+    if (production_view) (void)pcv_network_record_save(state->bridge_name, "bridge", NULL);
     return TRUE;
 }
 
@@ -1938,11 +1507,13 @@ gboolean
 pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
                                           const gchar *sysfs_net_root,
                                           const gchar *proc_root,
+                                          gchar **warnings_out,
                                           GError **error)
 {
     const gchar *desired_dir = state_dir ? state_dir : PCV_PHYSICAL_NETWORK_STATE_DIR;
     const gchar *sysroot = sysfs_net_root ? sysfs_net_root : "/sys/class/net";
     gboolean production_view = !state_dir && !sysfs_net_root && !proc_root;
+    if (warnings_out) *warnings_out = NULL;
     if (!g_file_test(desired_dir, G_FILE_TEST_IS_DIR)) return TRUE;
     GError *dir_error = NULL;
     GDir *dir = g_dir_open(desired_dir, 0, &dir_error);
@@ -1951,6 +1522,8 @@ pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
         return FALSE;
     }
     GString *failures = g_string_new(NULL);
+    GString *warnings = g_string_new(NULL);
+    PcvNmView *nm_view = NULL;
     const gchar *entry = NULL;
     g_mutex_lock(&g_physical_bridge_mu);
     while ((entry = g_dir_read_name(dir)) != NULL) {
@@ -2007,7 +1580,13 @@ pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
             if (pcv_iface_guard_check_dedicated(state.physical_if, state.bridge_name,
                                            sysfs_net_root, proc_root,
                                            &ignored_was_up, &local)) {
-                if (production_view) _network_meta_save(state.bridge_name, "bridge", NULL);
+
+                GError *nm_warn = NULL;
+                if (!nm_view) nm_view = pcv_nm_uplink_view_take_for(state_dir);
+                if (!pcv_nm_uplink_view_allows(nm_view, state.physical_if, &nm_warn))
+                    g_string_append_printf(warnings, "%s: %s; ", state.bridge_name, nm_warn->message);
+                g_clear_error(&nm_warn);
+                if (production_view) (void)pcv_network_record_save(state.bridge_name, "bridge", NULL);
             }
         } else {
             gboolean was_up_now = FALSE;
@@ -2016,13 +1595,16 @@ pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
                                                        &was_up_now, &local)) {
                                                                                       
             } else {
+
+                if (!nm_view) nm_view = pcv_nm_uplink_view_take_for(state_dir);
+                gboolean allowed = pcv_nm_uplink_view_allows(nm_view, state.physical_if, &local);
                 gboolean created = FALSE;
-                if (!bridge_exists) {
+                if (allowed && !bridge_exists) {
                     created = network_bridge_create(state.bridge_name, NULL, state.mtu, &local);
                 }
-                if ((bridge_exists || created)
+                if (allowed && (bridge_exists || created)
                     && network_bridge_bind_physical(state.bridge_name, state.physical_if, &local)) {
-                    if (production_view) _network_meta_save(state.bridge_name, "bridge", NULL);
+                    if (production_view) (void)pcv_network_record_save(state.bridge_name, "bridge", NULL);
                 } else if (created) {
                     GError *cleanup = NULL;
                     network_bridge_delete(state.bridge_name, &cleanup);
@@ -2042,6 +1624,9 @@ pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
     }
     g_mutex_unlock(&g_physical_bridge_mu);
     g_dir_close(dir);
+    pcv_nm_uplink_view_free(nm_view);
+    if (warnings_out && warnings->len) *warnings_out = g_strdup(warnings->str);
+    g_string_free(warnings, TRUE);
     if (failures->len) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                     "physical bridge reconcile failed: %s", failures->str);
@@ -2052,9 +1637,9 @@ pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
     return TRUE;
 }
 
-gboolean pcv_network_reconcile_physical_bridges(GError **error)
+gboolean pcv_network_reconcile_physical_bridges(gchar **warnings_out, GError **error)
 {
-    return pcv_network_reconcile_physical_bridges_at(NULL, NULL, NULL, error);
+    return pcv_network_reconcile_physical_bridges_at(NULL, NULL, NULL, warnings_out, error);
 }
 
                                                               
@@ -2332,9 +1917,15 @@ post_mode_setup:
     }
 
                                     
-    _network_meta_save(ctx->bridge_name,
-                       ctx->mode ? ctx->mode : "nat",
-                       ctx->cidr);
+    gboolean record_ok = pcv_network_record_save(ctx->bridge_name, ctx->mode ? ctx->mode : "nat", ctx->cidr);
+    if (!record_ok && g_strcmp0(ctx->mode, "bridge") == 0) {
+
+        PCV_LOG_WARN(NET_LOG_DOM, "bridge record not written for %s (state file is the ownership proof)", ctx->bridge_name); record_ok = TRUE;
+    }
+    if (!record_ok) {
+        g_set_error(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "could not write the bridge record; network creation was undone");
+        goto fail;
+    }
     g_task_return_boolean(task, TRUE);
     return;
 
@@ -2401,6 +1992,11 @@ static void network_delete_worker(GTask *task, gpointer source_obj, gpointer tas
                     "bridge '%s' still has unmanaged host uplink '%s'; refusing delete",
                     ctx->bridge_name, host_uplink);
         g_free(host_uplink);
+        g_task_return_error(task, error);
+        return;
+    }
+
+    if (!pcv_network_delete_ownership_check_at(ctx->bridge_name, NULL, NULL, &error)) {
         g_task_return_error(task, error);
         return;
     }
@@ -2556,13 +2152,15 @@ void handle_network_create_request(JsonObject *params, const gchar *rpc_id, UdsS
         return;
     }
     if (_reject_vpc_managed_bridge(br_name, rpc_id, server, connection)) return;
+    if (network_dhcp_refuse_user_dns(mode_raw, params, rpc_id, server, connection)) return;
 
-    if (g_strcmp0(mode_raw, "bridge") == 0
-        && json_object_has_member(params, "ipv6_prefix")
-        && *json_object_get_string_member(params, "ipv6_prefix")) {
-        gchar *err_resp = pure_rpc_build_error_response(
-            rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "bridge mode does not accept ipv6_prefix; the host bridge remains unnumbered");
+    const gchar *ipv6_prefix = NULL;
+    const gchar *v6_err = !pcv_rpc_params_get_opt_string(params, "ipv6_prefix", NULL, &ipv6_prefix)
+        ? "ipv6_prefix must be a string"
+        : (g_strcmp0(mode_raw, "bridge") == 0 && ipv6_prefix && *ipv6_prefix)
+            ? "bridge mode does not accept ipv6_prefix; the host bridge remains unnumbered" : NULL;
+    if (v6_err) {
+        gchar *err_resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, v6_err);
         pure_uds_server_send_response(server, connection, err_resp);
         g_free(err_resp);
         return;
@@ -2592,9 +2190,7 @@ void handle_network_create_request(JsonObject *params, const gchar *rpc_id, UdsS
                         && json_object_get_boolean_member(params, "dns_enabled");
     if (json_object_has_member(params, "upstream_dns"))
         ctx->upstream_dns = g_strdup(json_object_get_string_member(params, "upstream_dns"));
-                                 
-    if (json_object_has_member(params, "ipv6_prefix"))
-        ctx->ipv6_prefix = g_strdup(json_object_get_string_member(params, "ipv6_prefix"));
+    ctx->ipv6_prefix = g_strdup(ipv6_prefix);
 
                                                               
                                                          
@@ -3931,16 +3527,15 @@ void handle_network_info_request(JsonObject *params,
                                   UdsServer *server,
                                   GSocketConnection *connection)
 {
-    if (!params || !json_object_has_member(params, "bridge_name")) {
+
+    const gchar *br_name = params ? pcv_rpc_params_get_string(params, "bridge_name") : NULL;
+    if (!br_name || !pcv_validate_iface_name(br_name)) {
         gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-                          "Missing parameter: bridge_name");
+                          "Missing or invalid parameter: bridge_name");
         pure_uds_server_send_response(server, connection, resp);
         g_free(resp);
         return;
     }
-
-    const gchar *br_name = json_object_get_string_member(params,
-                               "bridge_name");
 
                   
     gchar *sys_path = g_strdup_printf("/sys/class/net/%s", br_name);
@@ -4082,6 +3677,20 @@ void handle_network_mode_set_request(JsonObject *params, const gchar *rpc_id,
     }
 
                   
+    _net_inflight_init_once();
+    g_mutex_lock(&g_net_inflight_mu);
+    gboolean mutating = g_hash_table_contains(g_net_inflight, br);
+    g_mutex_unlock(&g_net_inflight_mu);
+    if (mutating) {
+        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_CONFLICT, "Network mutation already in progress for this bridge");
+        pure_uds_server_send_response(server, connection, e); g_free(e); return;
+    }
+    if (!pcv_network_bridge_has_record_at(br, NULL)) {
+        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_CONFLICT,
+            "This bridge has no PureCVisor record — only bridges created by the product can change mode. Nothing was changed.");
+        pure_uds_server_send_response(server, connection, e); g_free(e); return;
+    }
+
     if (g_strcmp0(mode, "nat")      != 0 &&
         g_strcmp0(mode, "isolated") != 0 &&
         g_strcmp0(mode, "routed")   != 0) {
@@ -4162,7 +3771,7 @@ void handle_network_mode_set_request(JsonObject *params, const gchar *rpc_id,
     }
 
                                      
-    _network_meta_save(br, mode, cidr);
+    (void)pcv_network_record_save(br, mode, cidr);
 
                   
     JsonObject *res_obj = json_object_new();
@@ -4768,6 +4377,7 @@ void handle_network_qos_set(JsonObject *params, const gchar *rpc_id,
         pure_uds_server_send_response(server, connection, err);
         g_free(err); g_free(auto_iface); return;
     }
+    if (!auto_iface && pcv_network_qos_refuse_foreign_iface(iface, rpc_id, server, connection)) return;
     if (rate_mbps <= 0) {
         gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
             "rate_mbps must be > 0");
@@ -4944,12 +4554,12 @@ void handle_network_qos_set(JsonObject *params, const gchar *rpc_id,
 void handle_network_qos_get(JsonObject *params, const gchar *rpc_id,
                              UdsServer *server, GSocketConnection *connection)
 {
-    const gchar *iface = json_object_has_member(params, "interface")
-        ? json_object_get_string_member(params, "interface") : NULL;
 
-    if (!iface || !iface[0]) {
+    const gchar *iface = params ? pcv_rpc_params_get_string(params, "interface") : NULL;
+
+    if (!iface || !json_object_has_member(params, "interface") || !pcv_validate_iface_name(iface)) {
         gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "Missing required parameter: interface");
+            "Missing or invalid parameter: interface");
         pure_uds_server_send_response(server, connection, err);
         g_free(err); return;
     }
@@ -5023,6 +4633,7 @@ void handle_network_qos_remove(JsonObject *params, const gchar *rpc_id,
         g_free(err); return;
     }
 
+    if (pcv_network_qos_refuse_remove(iface, direction, rpc_id, server, connection)) return;
     gboolean remove_egress  = (g_strcmp0(direction, "egress") == 0 || g_strcmp0(direction, "all") == 0);
     gboolean remove_ingress = (g_strcmp0(direction, "ingress") == 0 || g_strcmp0(direction, "all") == 0);
 

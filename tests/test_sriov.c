@@ -35,6 +35,7 @@
 extern JsonObject *pcv_sriov_status(void);
 extern JsonArray *pcv_sriov_list(const gchar *pf);
 extern gboolean pcv_sriov_disable(const gchar *pf, GError **error);
+extern gboolean pcv_sriov_enable(const gchar *pf, gint num_vfs, GError **error);
 extern gchar *pcv_sriov_vf_pci_addr(const gchar *pf, gint vf_index);
 extern gboolean pcv_sriov_set(const gchar *pf, gint vf_index,
                               const gchar *mac, gint vlan,
@@ -200,7 +201,18 @@ sriov_fixture_set_detach_virsh(SriovExecFixture *fixture,
         "#!/bin/sh\n"
         "printf '%%s\\n' \"$*\" >> '%s'\n"
         "case \"$1\" in\n"
+        "  list)\n"
+        "    [ -e '%s/list.fail' ] && exit 1\n"
+        "    grep -q list-hangs '%s/running.names' 2>/dev/null && exec sleep 30\n"
+        "    cat '%s/running.names' 2>/dev/null\n"
+        "    exit 0\n"
+        "    ;;\n"
         "  dumpxml)\n"
+        "    [ \"$3\" = vm-other ] && { cat '%s'; exit 0; }\n"
+        "    [ \"$3\" = vm-idle ] && { cat '%s'; exit 0; }\n"
+        "    [ \"$3\" = vm-hang ] && exec sleep 30\n"
+        "    [ \"$3\" = vm-broken ] && { printf '<domain><devices>'; exit 0; }\n"
+        "    case \"$3\" in vm-slow*) sleep 4; cat '%s'; exit 0 ;; esac\n"
         "    cat '%s' >&2\n"
         "    [ %d -eq 0 ] || exit %d\n"
         "    if [ %d -eq 1 ]; then\n"
@@ -220,6 +232,7 @@ sriov_fixture_set_detach_virsh(SriovExecFixture *fixture,
         "  *) exit 90 ;;\n"
         "esac\n",
         fixture->log_path,
+        fixture->root, fixture->root, fixture->root, present_path, absent_path, absent_path,
         dumpxml_stderr_path,
         spec->dumpxml_exit_status, spec->dumpxml_exit_status,
         spec->malformed_dumpxml ? 1 : 0, malformed_path,
@@ -646,9 +659,9 @@ test_sriov_attach_writes_seamed_sysfs_controls(void)
 
     gchar *argv_text = NULL;
     g_assert_true(g_file_get_contents(fixture->log_path, &argv_text, NULL, NULL));
-    g_assert_true(g_str_has_prefix(argv_text, "attach-device vm-safe "));
+    g_assert_true(g_str_has_prefix(argv_text, "attach-device --live -- vm-safe "));
     g_assert_nonnull(g_strstr_len(argv_text, -1, "pcv-sriov-attach-"));
-    g_assert_true(g_str_has_suffix(g_strstrip(argv_text), "--live"));
+    g_assert_true(g_str_has_suffix(g_strstrip(argv_text), ".xml"));
     g_free(argv_text);
     g_free(vfio_unbind);
     g_free(vfio_bind);
@@ -729,8 +742,8 @@ test_sriov_attach_virsh_failure_rolls_back_original_driver(void)
 
     gchar *argv_text = NULL;
     g_assert_true(g_file_get_contents(fixture->log_path, &argv_text, NULL, NULL));
-    g_assert_true(g_str_has_prefix(argv_text, "attach-device vm-safe "));
-    g_assert_true(g_str_has_suffix(g_strstrip(argv_text), "--live"));
+    g_assert_true(g_str_has_prefix(argv_text, "attach-device --live -- vm-safe "));
+    g_assert_true(g_str_has_suffix(g_strstrip(argv_text), ".xml"));
     g_free(argv_text);
     g_free(vfio_unbind);
     g_free(vfio_bind);
@@ -793,13 +806,14 @@ test_sriov_attach_detach_are_serialized(void)
     g_assert_true(g_file_get_contents(fixture->log_path, &argv_text, NULL, NULL));
     gchar **lines = g_strsplit(g_strstrip(argv_text), "\n", -1);
     g_assert_cmpstr(lines[0], !=, NULL);
-    g_assert_true(g_str_has_prefix(lines[0], "attach-device vm-safe "));
+    g_assert_true(g_str_has_prefix(lines[0], "attach-device --live -- vm-safe "));
     g_assert_cmpstr(lines[1], !=, NULL);
-    g_assert_cmpstr(lines[1], ==, "dumpxml vm-safe");
+    g_assert_cmpstr(lines[1], ==, "dumpxml -- vm-safe");
     g_assert_cmpstr(lines[2], !=, NULL);
-    g_assert_true(g_str_has_prefix(lines[2], "detach-device vm-safe "));
-    g_assert_cmpstr(lines[3], ==, "dumpxml vm-safe");
-    g_assert_null(lines[4]);
+    g_assert_true(g_str_has_prefix(lines[2], "detach-device --live -- vm-safe "));
+    g_assert_cmpstr(lines[3], ==, "dumpxml -- vm-safe");
+    g_assert_cmpstr(lines[4], ==, "list --name");
+    g_assert_null(lines[5]);
 
     g_strfreev(lines);
     g_free(argv_text);
@@ -955,15 +969,15 @@ test_sriov_detach_exact_idempotency_and_failure_classes(void)
         gchar *argv_text = NULL;
         g_assert_true(g_file_get_contents(fixture->log_path, &argv_text, NULL, NULL));
         gchar **lines = g_strsplit(g_strchomp(argv_text), "\n", -1);
-        g_assert_cmpstr(lines[0], ==, "dumpxml vm-safe");
+        g_assert_cmpstr(lines[0], ==, "dumpxml -- vm-safe");
         if (cases[i].expected_detach) {
             g_assert_cmpstr(lines[1], !=, NULL);
-            g_assert_true(g_str_has_prefix(lines[1], "detach-device vm-safe "));
+            g_assert_true(g_str_has_prefix(lines[1], "detach-device --live -- vm-safe "));
             g_assert_nonnull(g_strstr_len(lines[1], -1,
                                           "pcv-sriov-detach-"));
-            g_assert_true(g_str_has_suffix(lines[1], "--live"));
+            g_assert_true(g_str_has_suffix(lines[1], ".xml"));
             if (cases[i].expected_post_query) {
-                g_assert_cmpstr(lines[2], ==, "dumpxml vm-safe");
+                g_assert_cmpstr(lines[2], ==, "dumpxml -- vm-safe");
                 g_assert_null(lines[3]);
             } else {
                 g_assert_null(lines[2]);
@@ -984,6 +998,170 @@ test_sriov_detach_exact_idempotency_and_failure_classes(void)
     g_assert_nonnull(error);
     g_clear_error(&error);
     sriov_exec_fixture_free(missing);
+}
+
+static void
+test_sriov_detach_keeps_vf_used_by_other_domain(void)
+{
+    const gchar *pci = "0000:03:10.0";
+    static const struct { const gchar *running; gboolean list_fails, expected_ok, restored; } cases[] = {
+        {"vm-safe\nvm-idle\nvm-other\n\n", FALSE, TRUE, FALSE},
+        {"vm-safe\nvm-idle\n\n", FALSE, TRUE, TRUE},
+        {"", TRUE, FALSE, FALSE},
+        {"vm-safe\nvm-broken\nvm-idle\n", FALSE, FALSE, FALSE},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        SriovExecFixture *fixture = sriov_exec_fixture_new();
+        sriov_fixture_add_vf(fixture, "pf0", 0, pci, TRUE, TRUE);
+        sriov_fixture_add_driver_controls(fixture, pci);
+        g_autofree gchar *driver = sriov_fixture_pci_attr(fixture, pci, "driver");
+        g_autofree gchar *vfio_driver = g_build_filename(fixture->drivers_root, "vfio-pci", NULL);
+        g_assert_cmpint(g_unlink(driver), ==, 0);
+        g_assert_cmpint(symlink(vfio_driver, driver), ==, 0);
+        g_autofree gchar *probe = g_build_filename(fixture->root, "drivers_probe", NULL);
+        g_assert_true(g_file_set_contents(probe, "", -1, NULL));
+        g_autofree gchar *override = sriov_fixture_pci_attr(fixture, pci, "driver_override");
+        g_autofree gchar *unbind = sriov_fixture_driver_attr(fixture, "vfio-pci", "unbind");
+        g_assert_true(g_file_set_contents(override, "vfio-pci", -1, NULL));
+        g_assert_true(g_file_set_contents(unbind, "", -1, NULL));
+        g_autofree gchar *names = g_build_filename(fixture->root, "running.names", NULL);
+        g_autofree gchar *fail = g_build_filename(fixture->root, "list.fail", NULL);
+        g_assert_true(g_file_set_contents(names, cases[i].running, -1, NULL));
+        if (cases[i].list_fails)
+            g_assert_true(g_file_set_contents(fail, "x", -1, NULL));
+
+        SriovDetachVirshSpec spec = {FALSE, FALSE, FALSE, 0, "", 0, ""};
+        sriov_fixture_set_detach_virsh(fixture, &spec);
+        GError *error = NULL;
+        g_assert_cmpint(pcv_sriov_detach_vm("vm-safe", pci, &error), ==, cases[i].expected_ok);
+        if (cases[i].expected_ok)
+            g_assert_no_error(error);
+        else
+            g_assert_nonnull(error);
+        g_clear_error(&error);
+        sriov_assert_file_value(override, cases[i].restored ? "" : "vfio-pci");
+        sriov_assert_file_value(unbind, cases[i].restored ? pci : "");
+        sriov_assert_file_value(probe, cases[i].restored ? pci : "");
+        sriov_exec_fixture_free(fixture);
+    }
+}
+
+static void
+test_sriov_detach_other_domain_query_is_bounded(void)
+{
+    const gchar *pci = "0000:03:10.0";
+    static const struct { const gchar *running; gdouble min_s, max_s; } cases[] = {
+        {"list-hangs\n", 4.5, 9.0},
+        {"vm-hang\n", 4.5, 9.0},
+        {"vm-slow1\nvm-slow2\nvm-slow3\n", 8.5, 11.5},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        SriovExecFixture *fixture = sriov_exec_fixture_new();
+        sriov_fixture_add_vf(fixture, "pf0", 0, pci, TRUE, TRUE);
+        sriov_fixture_add_driver_controls(fixture, pci);
+        g_autofree gchar *override = sriov_fixture_pci_attr(fixture, pci, "driver_override");
+        g_assert_true(g_file_set_contents(override, "vfio-pci", -1, NULL));
+        g_autofree gchar *names = g_build_filename(fixture->root, "running.names", NULL);
+        g_assert_true(g_file_set_contents(names, cases[i].running, -1, NULL));
+
+        SriovDetachVirshSpec spec = {FALSE, FALSE, FALSE, 0, "", 0, ""};
+        sriov_fixture_set_detach_virsh(fixture, &spec);
+        GError *error = NULL;
+        gint64 started = g_get_monotonic_time();
+        g_assert_false(pcv_sriov_detach_vm("vm-safe", pci, &error));
+        gdouble elapsed = (g_get_monotonic_time() - started) / (gdouble)G_USEC_PER_SEC;
+        g_assert_nonnull(error);
+        g_assert_nonnull(strstr(error->message, "Cannot verify"));
+        g_clear_error(&error);
+        g_assert_cmpfloat(elapsed, >=, cases[i].min_s);
+        g_assert_cmpfloat(elapsed, <, cases[i].max_s);
+        sriov_assert_file_value(override, "vfio-pci");
+        sriov_exec_fixture_free(fixture);
+    }
+}
+
+static void
+test_sriov_numvfs_change_refused_while_vf_in_use(void)
+{
+    const gchar *pf = "pcvtestpf0";
+    static const struct { const gchar *driver1; gboolean broken_link, allowed; } cases[] = {
+        {"vfio-pci", FALSE, FALSE},
+        {"mlx5_vfio_pci", FALSE, FALSE},
+        {"pci-stub", FALSE, FALSE},
+        {"pciback", FALSE, FALSE},
+        {NULL, TRUE, FALSE},
+        {"ixgbevf", FALSE, TRUE},
+        {NULL, FALSE, TRUE},
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        for (guint op = 0; op < 2; op++) {
+            SriovExecFixture *fixture = sriov_exec_fixture_new();
+            sriov_fixture_add_vf(fixture, pf, 0, "0000:03:10.0", TRUE, TRUE);
+            sriov_fixture_add_vf(fixture, pf, 1, "0000:03:10.2", FALSE, FALSE);
+            g_autofree gchar *driver = sriov_fixture_pci_attr(fixture, "0000:03:10.2", "driver");
+            g_assert_cmpint(g_unlink(driver), ==, 0);
+            if (cases[i].driver1) {
+                g_autofree gchar *target = g_build_filename(fixture->drivers_root, cases[i].driver1, NULL);
+                g_assert_cmpint(symlink(target, driver), ==, 0);
+            }
+            g_autofree gchar *device = g_build_filename(fixture->net_root, pf, "device", NULL);
+            if (cases[i].broken_link) {
+                g_autofree gchar *link = g_build_filename(device, "virtfn1", NULL);
+                g_assert_cmpint(g_unlink(link), ==, 0);
+                g_assert_true(g_file_set_contents(link, "x", -1, NULL));
+            }
+            g_autofree gchar *numvfs = g_build_filename(device, "sriov_numvfs", NULL);
+            g_autofree gchar *totalvfs = g_build_filename(device, "sriov_totalvfs", NULL);
+            g_assert_true(g_file_set_contents(numvfs, "2", -1, NULL));
+            g_assert_true(g_file_set_contents(totalvfs, "8", -1, NULL));
+
+            GError *error = NULL;
+            gboolean ok = op == 0 ? pcv_sriov_disable(pf, &error) : pcv_sriov_enable(pf, 4, &error);
+            g_assert_cmpint(ok, ==, cases[i].allowed);
+            if (cases[i].allowed) {
+                g_assert_no_error(error);
+                sriov_assert_file_value(numvfs, op == 0 ? "0" : "4");
+            } else {
+                g_assert_nonnull(error);
+                g_assert_nonnull(strstr(error->message, cases[i].broken_link ? "Cannot verify" : "in use"));
+                sriov_assert_file_value(numvfs, "2");
+            }
+            g_clear_error(&error);
+            sriov_exec_fixture_free(fixture);
+        }
+    }
+}
+
+static void
+test_sriov_numvfs_change_refused_when_unverifiable(void)
+{
+    const gchar *pf = "pcvtestpf0";
+    for (guint device_is_file = 0; device_is_file < 2; device_is_file++) {
+        SriovExecFixture *fixture = sriov_exec_fixture_new();
+        g_autofree gchar *device = g_build_filename(fixture->net_root, pf, "device", NULL);
+        if (device_is_file) {
+            g_autofree gchar *pf_dir = g_build_filename(fixture->net_root, pf, NULL);
+            g_assert_cmpint(g_mkdir_with_parents(pf_dir, 0700), ==, 0);
+            g_assert_true(g_file_set_contents(device, "x", -1, NULL));
+        } else {
+            sriov_fixture_add_vf(fixture, pf, 0, "0000:03:10.0", TRUE, TRUE);
+            g_autofree gchar *driver = sriov_fixture_pci_attr(fixture, "0000:03:10.0", "driver");
+            g_assert_cmpint(g_unlink(driver), ==, 0);
+            g_assert_true(g_file_set_contents(driver, "x", -1, NULL));
+            g_autofree gchar *numvfs = g_build_filename(device, "sriov_numvfs", NULL);
+            g_assert_true(g_file_set_contents(numvfs, "1", -1, NULL));
+        }
+        GError *error = NULL;
+        g_assert_false(pcv_sriov_disable(pf, &error));
+        g_assert_nonnull(error);
+        g_assert_nonnull(strstr(error->message, "Cannot verify"));
+        g_clear_error(&error);
+        if (!device_is_file) {
+            g_autofree gchar *numvfs = g_build_filename(device, "sriov_numvfs", NULL);
+            sriov_assert_file_value(numvfs, "1");
+        }
+        sriov_exec_fixture_free(fixture);
+    }
 }
 
               
@@ -1014,4 +1192,12 @@ void test_sriov_register(void) {
                     test_sriov_detach_exact_idempotency_and_failure_classes);
     g_test_add_func("/sriov/detach/restores_native_driver_controls",
                     test_sriov_detach_restores_native_vf_driver_controls);
+    g_test_add_func("/sriov/detach/keeps_vf_used_by_other_domain",
+                    test_sriov_detach_keeps_vf_used_by_other_domain);
+    g_test_add_func("/sriov/detach/other_domain_query_is_bounded",
+                    test_sriov_detach_other_domain_query_is_bounded);
+    g_test_add_func("/sriov/numvfs/refused_while_vf_in_use",
+                    test_sriov_numvfs_change_refused_while_vf_in_use);
+    g_test_add_func("/sriov/numvfs/refused_when_unverifiable",
+                    test_sriov_numvfs_change_refused_when_unverifiable);
 }

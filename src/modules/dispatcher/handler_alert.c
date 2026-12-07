@@ -23,6 +23,7 @@
 #include "modules/virt/cancellable_map.h"
 #include "modules/virt/vm_clone_plan.h"
 #include "modules/daemons/prometheus_exporter.h"
+#include "modules/ai/ai_provider.h"
 #include "modules/daemons/pcv_webpush.h"
 #include "modules/audit/pcv_audit.h"
 #include "modules/plugin/pcv_plugin_manager.h"
@@ -265,12 +266,29 @@ void handle_agent_config_get(JsonObject *params, const gchar *rpc_id,
                                                                                                     
                                         
                                                                           
+static gboolean
+_agent_providers_known(JsonObject *params)
+{
+    if (!pcv_rpc_params_is_object_array(params, "providers"))
+        return TRUE;
+    JsonArray *providers = json_object_get_array_member(params, "providers");
+    for (guint i = 0; i < json_array_get_length(providers); i++) {
+        const gchar *name = pcv_rpc_params_get_string(json_array_get_object_element(providers, i), "name");
+        gboolean known = FALSE;
+        for (gint p = 0; name && p < PCV_AI_PROVIDER_COUNT; p++)
+            known |= g_ascii_strcasecmp(name, pcv_ai_provider_name((PcvAiProvider)p)) == 0;
+        if (!known)
+            return FALSE;
+    }
+    return TRUE;
+}
+
 void handle_agent_config_set(JsonObject *params, const gchar *rpc_id,
                                       UdsServer *server, GSocketConnection *connection)
 {
     extern JsonObject *pcv_agent_get_config(void);
     extern gboolean pcv_agent_set_config(JsonObject *p);
-    gboolean ok = pcv_agent_set_config(params);
+    gboolean ok = _agent_providers_known(params) && pcv_agent_set_config(params);
     if (ok) {
         JsonObject *ag_cfg = pcv_agent_get_config();
         JsonNode *node = json_node_new(JSON_NODE_OBJECT);

@@ -23,8 +23,10 @@ REMOTE_EXEMPT = {("src/modules/backup/backup_scheduler.c", "destroy")}
 
 TOKEN_RE = re.compile(
     r'/\*.*?\*/|//[^\n]*|\'(?:\\.|[^\'\\])*\'|"(?:\\.|[^"\\])*"', re.S)
+
+VERBS = ("create", "destroy", "snapshot", "rollback", "clone", "rename", "promote")
 LOCK_CALL_RE = re.compile(r"\bpcv_zfs_pool_(?:lock|unlock)\s*\(")
-SHELL_RE = re.compile(r"^zfs\s+(create|destroy)\s+[-%\"']")
+SHELL_RE = re.compile(r"^zfs\s+(" + "|".join(VERBS) + r")\s+[-%\"']")
 
 
 def scan_text(text: str):
@@ -53,7 +55,7 @@ def scan_text(text: str):
         if value != "zfs" or i + 1 >= len(literals):
             continue
         next_offset, next_value = literals[i + 1]
-        if next_value in ("create", "destroy") and next_offset - offset < 200:
+        if next_value in VERBS and next_offset - offset < 200:
             remote = i > 0 and literals[i - 1][1] == "sudo"
             hits.append((line(offset), f'argv "zfs", "{next_value}"', next_value, remote))
     for m in LOCK_CALL_RE.finditer(code):
@@ -104,6 +106,11 @@ def self_test() -> int:
         ('cmd = g_strdup_printf("zfs destroy -r %s", x);', "shell string"),
         ('if (!pcv_zfs_pool_lock(p, "x", 1, e)) return;', "direct lock"),
         ('const gchar *a[] = {"sudo", "zfs", "destroy", x, NULL};', "sudo elsewhere"),
+        ('const gchar *a[] = {"zfs", "snapshot", x, NULL};', "snapshot"),
+        ('const gchar *a[] = {"zfs", "rollback", "-r", x, NULL};', "rollback"),
+        ('const gchar *a[] = {"zfs", "clone", x, y, NULL};', "clone"),
+        ('const gchar *a[] = {"zfs", "rename", x, y, NULL};', "rename"),
+        ('const gchar *a[] = {"zfs", "promote", x, NULL};', "promote"),
     ]
     for text, name in bad:
         if not check_file("src/modules/x/y.c", text):
@@ -113,7 +120,9 @@ def self_test() -> int:
         '/* {"zfs", "destroy", x} 설명 */ int a;',
         '// "zfs", "create"\nint a;',
         'const gchar *a[] = {"zfs", "list", "-H", x, NULL};',
-        'const gchar *a[] = {"zfs", "snapshot", x, NULL};',
+        'const gchar *a[] = {"zfs", "send", "-i", x, y, NULL};',
+        'const gchar *a[] = {"sudo", "zfs", "recv", "-F", x, NULL};',
+        'const gchar *a[] = {"zfs", "list", "-t", "snapshot", x, NULL};',
         'PCV_LOG_WARN("d", "zfs destroy failed: %s", x);',
         'PCV_LOG_WARN("d", "zfs create failed", x);',
     ]
@@ -168,11 +177,11 @@ def main(argv: list[str]) -> int:
     else:
         errors.append(f"{HELPER}: 창구 파일이 없다")
     if errors:
-        print("FAIL: zfs create·destroy 단일 창구 계약 위반", file=sys.stderr)
+        print("FAIL: zfs 변경 명령 단일 창구 계약 위반", file=sys.stderr)
         for error in errors:
             print(f"  {error}", file=sys.stderr)
         return 1
-    print("[PASS] zfs create·destroy argv는 pcv_zfs_exec.c에만 있다")
+    print("[PASS] zfs 변경 명령(create·destroy·snapshot·rollback·clone·rename·promote) argv는 pcv_zfs_exec.c에만 있다")
     return 0
 
 

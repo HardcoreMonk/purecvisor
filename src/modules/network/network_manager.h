@@ -249,12 +249,13 @@ gboolean pcv_network_live_l3_mutation_allowed_at(const gchar *bridge_name,
                                                  gchar **reason_out);
 
                                                                         
-gboolean pcv_network_reconcile_physical_bridges(GError **error);
+gboolean pcv_network_reconcile_physical_bridges(gchar **warnings_out, GError **error);
 
                                                                    
 gboolean pcv_network_reconcile_physical_bridges_at(const gchar *state_dir,
                                                    const gchar *sysfs_net_root,
                                                    const gchar *proc_root,
+                                                   gchar **warnings_out,
                                                    GError **error);
 
    

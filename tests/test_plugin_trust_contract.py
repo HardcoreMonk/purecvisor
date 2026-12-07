@@ -102,6 +102,12 @@ def run(drv: Path, plugdir: Path) -> dict:
             "names": sorted(l[5:] for l in out.splitlines() if l.startswith("NAME ")),
             "phdr": [l[5:] for l in out.splitlines() if l.startswith("PHDR ")]}
 
+_ENUM = re.compile(r"^LOG INFO Loaded plugin: .* \((?P<ok>[^()/]+\.so)\)$|^LOG WARN Failed to load (?P<bad>[^:/]+\.so): ", re.M)
+
+def enum_order(out: str) -> list[str]:
+
+    return [m.group("ok") or m.group("bad") for m in _ENUM.finditer(out)]
+
 
 class PluginTrustContract(unittest.TestCase):
     manager_text = MANAGER.read_text()
@@ -243,16 +249,26 @@ class PluginTrustContract(unittest.TestCase):
                 self.assertIn("ok 0 pcv-test-api", r["audit"], r["out"])
                 self.assertIn("ok 0 second", r["audit"], r["out"])
 
+    def place_bad_not_last(self, drv: Path, bad: Path, attempts: int = 16) -> tuple[dict, list[str], str]:
+
+        for i in range(attempts):
+            badname = f"bad{i}.so"
+            files = [(badname, bad), ("g1.so", self.so), ("g2.so", self.so_second)]
+            r = run(drv, self.place(files[::-1] if i % 2 else files))
+            order = enum_order(r["out"])
+            self.assertEqual(sorted(order), sorted(n for n, _ in files), f"세 파일이 한 번씩 읽혀야 한다: {r['out']}")
+            if order.index(badname) < len(order) - 1:
+                return r, order, badname
+        self.fail(f"거절 .so 가 마지막이 아닌 배치를 {attempts}번 안에 만들지 못했다(읽는 순서가 늘 같다면 enum_order 를 점검)")
+
     def test_resident_rejected_so_does_not_capture_later_plugins(self):
         for bad, code in ((self.so_res_abi, 4), (self.so_res_name, 9)):
-            for label, files in (("bad-first", [("bad.so", bad), ("g1.so", self.so), ("g2.so", self.so_second)]),
-                                 ("bad-last", [("g1.so", self.so), ("g2.so", self.so_second), ("bad.so", bad)])):
-                with self.subTest(code=code, created=label):
-                    r = run(self.drv, self.place(files))
-                    self.assertEqual((r["count"], r["names"]), (2, ["pcv-test-api", "second"]), r["out"])
-                    self.assertTrue(any(a.startswith(f"fail {code} ") and "bad.so" in a for a in r["audit"]), r["audit"])
+            with self.subTest(code=code):
+                r, order, badname = self.place_bad_not_last(self.drv, bad)
+                self.assertEqual((r["count"], r["names"]), (2, ["pcv-test-api", "second"]), f"읽힌 순서 {order}: {r['out']}")
+                self.assertTrue(any(a.startswith(f"fail {code} ") and badname in a for a in r["audit"]), r["audit"])
                                                                                    
-                    self.assertEqual(len(r["phdr"]), 3, f"상주 거절 .so 가 link_map 에 남아야 시험이 뜻을 가진다: {r['out']}")
+                self.assertEqual(len(r["phdr"]), 3, f"상주 거절 .so 가 link_map 에 남아야 시험이 뜻을 가진다: {r['out']}")
 
     def test_origin_runpath_is_not_resolved(self):
                                                                                                  
@@ -303,9 +319,10 @@ class PluginTrustContract(unittest.TestCase):
 
     def test_counterfactual_reject_fd_closed_is_red(self):
         drv = self.mutated("        _hold_fd(fd);", "        close(fd);")
-        r = run(drv, self.place([("bad.so", self.so_res_abi), ("g1.so", self.so), ("g2.so", self.so_second)]))
-        r2 = run(drv, self.place([("g1.so", self.so), ("g2.so", self.so_second), ("bad.so", self.so_res_abi)]))
-        self.assertTrue(r["count"] < 2 or r2["count"] < 2, r["out"] + r2["out"])                              
+        r, order, badname = self.place_bad_not_last(drv, self.so_res_abi)
+
+        self.assertEqual(r["count"], order.index(badname), f"읽힌 순서 {order}: {r['out']}")
+        self.assertLess(r["count"], 2, r["out"])
 
                                                                    
     def test_counterfactual_without_file_check_loads_writable_so(self):

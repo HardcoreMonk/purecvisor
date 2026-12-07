@@ -16,6 +16,7 @@
 #include "modules/network/network_manager.h"
 #include "modules/network/network_qos_rules.h"
 #include "modules/network/pcv_qos.h"
+#include "modules/network/pcv_qos_tenant_sweep.h"
 #include "utils/pcv_spawn.h"
 
                                                      
@@ -76,6 +77,11 @@ _fx_setup(RulesFx *f, gconstpointer unused)
 
     pcv_network_qos_rules_test_set_paths(f->rules, f->sysnet);
     pcv_test_uds_response_reset();
+
+    GPtrArray *nics = g_ptr_array_new();
+    g_ptr_array_add(nics, (gpointer)"pcvbr9");
+    pcv_qos_vm_ifaces_note("qos-rules-fx", nics);
+    g_ptr_array_unref(nics);
 }
 
 static void
@@ -102,6 +108,7 @@ static void
 _fx_teardown(RulesFx *f, gconstpointer unused)
 {
     (void)unused;
+    pcv_qos_expected_ifaces_remember(NULL);
     pcv_network_qos_rules_test_set_paths(NULL, NULL);
     if (f->saved_path) g_setenv("PATH", f->saved_path, TRUE); else g_unsetenv("PATH");
     pcv_spawn_launcher_shutdown();
@@ -339,6 +346,113 @@ test_set_by_vm_name_applies_session_only(RulesFx *f, gconstpointer unused)
     g_assert_true(_file_has(f->rules, "pcvbr9:egress"));
 }
 
+static void
+test_handlers_refuse_foreign_iface(RulesFx *f, gconstpointer unused)
+{
+    (void)unused;
+    JsonObject *set = _params("{\"interface\":\"pcvzzforeign0\",\"rate_mbps\":7}");
+    handle_network_qos_set(set, "1", NULL, NULL);
+    json_object_unref(set);
+    g_assert_nonnull(strstr(pcv_test_last_uds_response(), "-32002"));
+
+    pcv_test_uds_response_reset();
+    JsonObject *remove = _params("{\"interface\":\"pcvzzforeign0\",\"direction\":\"all\"}");
+    handle_network_qos_remove(remove, "2", NULL, NULL);
+    json_object_unref(remove);
+    g_assert_nonnull(strstr(pcv_test_last_uds_response(), "-32002"));
+
+    pcv_test_uds_response_reset();
+    JsonObject *path = _params("{\"interface\":\"../pcvzz\"}");
+    handle_network_qos_remove(path, "3", NULL, NULL);
+    json_object_unref(path);
+    g_assert_nonnull(strstr(pcv_test_last_uds_response(), "-32602"));
+    g_assert_false(g_file_test(f->tc_log, G_FILE_TEST_EXISTS));
+}
+
+static void
+test_remove_accepts_saved_rule(RulesFx *f, gconstpointer unused)
+{
+    (void)unused;
+    g_assert_true(pcv_network_qos_rules_save("pcvzzsaved0", "egress", 100, 256));
+
+    JsonObject *other = _params("{\"interface\":\"pcvzzsaved0\",\"direction\":\"ingress\"}");
+    handle_network_qos_remove(other, "1", NULL, NULL);
+    json_object_unref(other);
+    g_assert_nonnull(strstr(pcv_test_last_uds_response(), "-32002"));
+    g_assert_false(g_file_test(f->tc_log, G_FILE_TEST_EXISTS));
+
+    pcv_test_uds_response_reset();
+    JsonObject *saved = _params("{\"interface\":\"pcvzzsaved0\"}");
+    handle_network_qos_remove(saved, "2", NULL, NULL);
+    g_assert_nonnull(strstr(pcv_test_last_uds_response(), "\"result\""));
+    g_assert_true(_file_has(f->tc_log, "qdisc del dev pcvzzsaved0 root"));
+    g_assert_false(_file_has(f->rules, "pcvzzsaved0"));
+
+    pcv_test_uds_response_reset();
+    handle_network_qos_remove(saved, "3", NULL, NULL);
+    json_object_unref(saved);
+    g_assert_nonnull(strstr(pcv_test_last_uds_response(), "-32002"));
+}
+
+static PcvQosExpectedEntry g_keep_entry;
+
+static GPtrArray *
+_keep_provider(void)
+{
+    GPtrArray *list = g_ptr_array_new_with_free_func(g_free);
+    PcvQosExpectedEntry *e = g_new0(PcvQosExpectedEntry, 1);
+    *e = g_keep_entry;
+    g_ptr_array_add(list, e);
+    return list;
+}
+
+static void
+test_reconcile_keeps_live_tenant_classes(RulesFx *f, gconstpointer unused)
+{
+    (void)unused;
+    PcvQosSla sla = { .tenant = "qrtracked", .vm = "qrvm4", .min_mbps = 0, .max_mbps = 10, .burst_kb = 256 };
+    GError *error = NULL;
+    g_assert_true(pcv_qos_ensure_root(1000, &error));
+    g_assert_true(pcv_qos_apply_vm("hvethqr4", &sla, &error));
+    g_assert_no_error(error);
+
+    memset(&g_keep_entry, 0, sizeof g_keep_entry);
+    g_strlcpy(g_keep_entry.tenant, "qrexpected", sizeof g_keep_entry.tenant);
+    g_strlcpy(g_keep_entry.vm, "qrvm5", sizeof g_keep_entry.vm);
+    g_strlcpy(g_keep_entry.iface, "hvethqr5", sizeof g_keep_entry.iface);
+    g_strlcpy(g_keep_entry.sla.tenant, "qrexpected", sizeof g_keep_entry.sla.tenant);
+    g_strlcpy(g_keep_entry.sla.vm, "qrvm5", sizeof g_keep_entry.sla.vm);
+    g_keep_entry.sla.max_mbps = 10;
+
+    g_autofree gchar *tracked = pcv_qos_tenant_classid("qrtracked");
+    g_autofree gchar *expected = pcv_qos_tenant_classid("qrexpected");
+    g_autofree gchar *leaf = pcv_qos_classid("qrexpected", "qrvm5");
+    const gchar *stale = (g_strcmp0(tracked, "1:fff") && g_strcmp0(expected, "1:fff")) ? "1:fff" : "1:ffe";
+    g_autofree gchar *quoted = g_shell_quote(f->tc_log);
+    g_autofree gchar *body = g_strdup_printf("#!/bin/sh\nprintf '%%s\\n' \"$*\" >> %s\ncase \"$*\" in 'class show'*) "
+        "printf 'class hfsc %s parent 1:1\\nclass hfsc %s parent 1:1\\nclass hfsc %s parent 1:1\\nclass hfsc %s parent %s\\n' ;; esac\n",
+        quoted, tracked, expected, stale, leaf, expected);
+    g_autofree gchar *tc = g_build_filename(f->base, "bin", "tc", NULL);
+    _write_exec(tc, body);
+    g_assert_true(g_file_set_contents(f->tc_log, "", 0, NULL));
+
+    pcv_qos_set_expected_provider(_keep_provider);
+    g_assert_true(pcv_qos_reconcile(&error));
+    pcv_qos_set_expected_provider(NULL);
+    g_assert_no_error(error);
+
+    g_autofree gchar *del_stale = g_strdup_printf("class del dev pcvqos0 classid %s\n", stale);
+    g_autofree gchar *del_tracked = g_strdup_printf("class del dev pcvqos0 classid %s\n", tracked);
+    g_autofree gchar *del_expected = g_strdup_printf("class del dev pcvqos0 classid %s\n", expected);
+    g_assert_true(_file_has(f->tc_log, del_stale));
+    g_assert_false(_file_has(f->tc_log, del_tracked));
+    g_assert_false(_file_has(f->tc_log, del_expected));
+
+    g_assert_true(pcv_qos_remove_vm("hvethqr4", "qrtracked", "qrvm4", &error));
+    g_assert_no_error(error);
+    pcv_qos_uplink_clear();
+}
+
 void test_network_qos_rules_register(void);
 
 void
@@ -353,5 +467,8 @@ test_network_qos_rules_register(void)
     QR_ADD("restore_skips_d09_managed_ingress", test_restore_skips_d09_managed_ingress);
     QR_ADD("remove_handler_gates_d09_managed", test_remove_handler_gates_d09_managed);
     QR_ADD("set_by_vm_name_applies_session_only", test_set_by_vm_name_applies_session_only);
+    QR_ADD("handlers_refuse_foreign_iface", test_handlers_refuse_foreign_iface);
+    QR_ADD("remove_accepts_saved_rule", test_remove_accepts_saved_rule);
+    QR_ADD("reconcile_keeps_live_tenant_classes", test_reconcile_keeps_live_tenant_classes);
 #undef QR_ADD
 }

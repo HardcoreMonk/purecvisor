@@ -1287,6 +1287,42 @@ pcv_ws_close_subject(const gchar *username)
 }
 
    
+typedef struct { gchar *user, *jti; gint kept_role; const char *reason; } WsVncRevoke;
+static void
+_ws_vnc_revoke_free(gpointer data)
+{
+    WsVncRevoke *revoke = data;
+    g_free(revoke->user); g_free(revoke->jti); g_free(revoke);
+}
+static gboolean
+_ws_vnc_revoke_on_owner(gpointer data)
+{
+    const WsVncRevoke *revoke = data;
+    _vnc_close_revoked(revoke->user, revoke->jti, revoke->kept_role, revoke->reason);
+    return G_SOURCE_REMOVE;
+}
+static void
+_ws_vnc_revoke(const gchar *user, const gchar *jti, gint kept_role, const char *reason)
+{
+    WsVncRevoke *revoke = g_new0(WsVncRevoke, 1);
+    *revoke = (WsVncRevoke){ g_strdup(user), g_strdup(jti), kept_role, reason };
+    GMainContext *owner = _ws_owner_ref();
+    if (!pcv_ws_dispatch_on_owner(owner, _ws_vnc_revoke_on_owner, revoke, _ws_vnc_revoke_free))
+        _ws_vnc_revoke_free(revoke);
+    if (owner) g_main_context_unref(owner);
+}
+
+void
+pcv_ws_close_vnc_above_role(const gchar *username, gint kept_role)
+{ if (username && *username) _ws_vnc_revoke(username, NULL, kept_role, "VNC role lowered"); }
+
+void
+pcv_ws_close_vnc_sessions(const gchar *username)
+{ if (username && *username) _ws_vnc_revoke(username, NULL, -1, "VNC session revoked"); }
+
+void
+pcv_ws_close_vnc_token(const gchar *jti)
+{ if (jti && *jti) _ws_vnc_revoke(NULL, jti, -1, "VNC session revoked"); }
                               
   
                                             

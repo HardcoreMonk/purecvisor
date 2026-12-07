@@ -239,6 +239,43 @@ static void test_params_get_string_type_safe(void) {
 }
 
 
+
+static void test_params_get_opt_string_type_safe(void) {
+    g_autoptr(JsonParser) parser = json_parser_new();
+    g_assert_true(json_parser_load_from_data(parser,
+        "{\"s\":\"tuser\",\"e\":\"\",\"n\":null,\"i\":7,\"d\":1.5,\"t\":true,\"f\":false,"
+        "\"o\":{\"x\":1},\"oe\":{},\"a\":[\"tuser\"],\"ae\":[]}",
+        -1, NULL));
+    JsonObject *params = json_node_get_object(json_parser_get_root(parser));
+    GLogLevelFlags saved = g_log_set_always_fatal(G_LOG_FATAL_MASK | G_LOG_LEVEL_CRITICAL);
+    const gchar *out = NULL;
+
+    g_assert_true(pcv_rpc_params_get_opt_string(params, "s", "dflt", &out));
+    g_assert_cmpstr(out, ==, "tuser");
+    g_assert_true(pcv_rpc_params_get_opt_string(params, "e", "dflt", &out));
+    g_assert_cmpstr(out, ==, "");
+    g_assert_true(pcv_rpc_params_get_opt_string(params, "n", "dflt", &out));
+    g_assert_cmpstr(out, ==, "dflt");
+    g_assert_true(pcv_rpc_params_get_opt_string(params, "missing", "dflt", &out));
+    g_assert_cmpstr(out, ==, "dflt");
+    out = "x";
+    g_assert_true(pcv_rpc_params_get_opt_string(params, "missing", NULL, &out));
+    g_assert_null(out);
+    g_assert_true(pcv_rpc_params_get_opt_string(NULL, "s", "dflt", &out));
+    g_assert_cmpstr(out, ==, "dflt");
+    g_assert_true(pcv_rpc_params_get_opt_string(params, NULL, "dflt", &out));
+    g_assert_cmpstr(out, ==, "dflt");
+
+    const gchar *bad[] = { "i", "d", "t", "f", "o", "oe", "a", "ae" };
+    for (gsize i = 0; i < G_N_ELEMENTS(bad); i++) {
+        out = "untouched";
+        g_assert_false(pcv_rpc_params_get_opt_string(params, bad[i], "dflt", &out));
+        g_assert_null(out);
+    }
+    g_assert_false(pcv_rpc_params_get_opt_string(params, "s", "dflt", NULL));
+    g_log_set_always_fatal(saved);
+}
+
 static void test_params_get_uint_in_range(void) {
     g_autoptr(JsonParser) parser = json_parser_new();
     g_assert_true(json_parser_load_from_data(parser,
@@ -349,6 +386,7 @@ void test_rpc_utils_register(void) {
     g_test_add_func("/rpc_utils/params_get_uint_in_range", test_params_get_uint_in_range);
     g_test_add_func("/rpc_utils/params_get_bool_type_safe", test_params_get_bool_type_safe);
     g_test_add_func("/rpc_utils/params_get_string_type_safe", test_params_get_string_type_safe);
+    g_test_add_func("/rpc_utils/params_get_opt_string_type_safe", test_params_get_opt_string_type_safe);
     g_test_add_func("/rpc_utils/error_response_basic", test_error_response_basic);
     g_test_add_func("/rpc_utils/error_response_null_id", test_error_response_null_id);
     g_test_add_func("/rpc_utils/error_response_all_codes", test_error_response_all_codes);

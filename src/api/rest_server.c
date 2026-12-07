@@ -98,6 +98,7 @@
 #include "rest_shutdown.h"
 #include "api/rest_login.h"
 #include "rest_server.h"
+#include "rest_body_limit.h"
 #include "rest_middleware.h"
 #include "rest_auth.h"
 #include "rest_client_identity.h"
@@ -530,27 +531,15 @@ _on_request(SoupServer        *server   __attribute__((unused)),
         PcvRestRpcMethodStatus method_status =
             pcv_rest_rpc_envelope_method(rq->rpc, &rpc_method);
         if (method_status == PCV_REST_RPC_METHOD_MISSING) {
-            static const char resp_missing_method[] =
-                "{\"error\":{\"code\":\"BAD_REQUEST\",\"message\":\"Missing method field\"}}";
             g_message("[RBAC] reject: missing method field in RPC envelope");
             g_free(rq->rpc); rq->rpc = NULL;
-            soup_server_message_set_status(msg, 400, "Bad Request");
-            soup_server_message_set_response(msg, "application/json",
-                SOUP_MEMORY_STATIC,
-                resp_missing_method,
-                sizeof(resp_missing_method) - 1);
+            pcv_rest_error(msg, 400, "BAD_REQUEST", "Missing method field");
             goto cleanup;
         }
         if (method_status != PCV_REST_RPC_METHOD_OK) {
-            static const char resp_malformed_method[] =
-                "{\"error\":{\"code\":\"BAD_REQUEST\",\"message\":\"Malformed method field\"}}";
             g_message("[RBAC] reject: malformed method field in RPC envelope");
             g_free(rq->rpc); rq->rpc = NULL;
-            soup_server_message_set_status(msg, 400, "Bad Request");
-            soup_server_message_set_response(msg, "application/json",
-                SOUP_MEMORY_STATIC,
-                resp_malformed_method,
-                sizeof(resp_malformed_method) - 1);
+            pcv_rest_error(msg, 400, "BAD_REQUEST", "Malformed method field");
             goto cleanup;
         }
                                                                               
@@ -561,8 +550,6 @@ _on_request(SoupServer        *server   __attribute__((unused)),
             ? pcv_rbac_role_permits((PcvRole)rq->key_role, rpc_method)
             : pcv_rbac_check_permission(rq->subject, rpc_method);
         if (!permitted) {
-            static const char resp_forbidden[] =
-                "{\"error\":{\"code\":\"FORBIDDEN\",\"message\":\"Insufficient permissions\"}}";
             g_message("[RBAC] denied: user=%s method=%s", rq->subject, rpc_method);
                                                                  
                                                             
@@ -574,11 +561,7 @@ _on_request(SoupServer        *server   __attribute__((unused)),
             g_free(rpc_method);
             g_free(rq->rpc);
             rq->rpc = NULL;
-            soup_server_message_set_status(msg, 403, "Forbidden");
-            soup_server_message_set_response(msg, "application/json",
-                SOUP_MEMORY_STATIC,
-                resp_forbidden,
-                sizeof(resp_forbidden) - 1);
+            pcv_rest_error(msg, 403, "FORBIDDEN", "Insufficient permissions");
             goto cleanup;
         }
     }
@@ -881,6 +864,7 @@ pcv_rest_server_start(PcvRestServer *self, GError **error)
     soup_server_add_handler(self->soup, "/",
                              _on_request_drained, self, NULL);
 
+    pcv_rest_body_limit_install(self->soup);
                                                             
     pcv_ws_server_init(self->soup);
                                                                

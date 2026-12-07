@@ -20,6 +20,7 @@ import sys
 from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gate_structure import guard_violations
 import rpc_extract
 
 ROOT = Path(__file__).resolve().parent.parent
@@ -28,6 +29,10 @@ LIFECYCLE_TARGET = ROOT / "src/modules/audit/pcv_audit.c"
 MAIN_TARGET = ROOT / "src/main.c"
 REST_TARGET = ROOT / "src/api/rest_server.c"
 TELEMETRY_TARGET = ROOT / "src/modules/daemons/ebpf_telemetry.c"
+
+def _guarded(source: str, call: str, must_end: str) -> bool:
+    uses, violations = guard_violations(source, call, must_end=must_end)
+    return uses > 0 and not violations
 
 
 def analyze(chain: str, lifecycle: str, main: str, rest: str,
@@ -58,9 +63,8 @@ def analyze(chain: str, lifecycle: str, main: str, rest: str,
         "sidecar_lock": all(token in lifecycle for token in (
             'g_strconcat(db_path, ".lock"', "flock(G.lock_fd, LOCK_EX | LOCK_NB)"
         )),
-        "main_fail_closed": all(token in main for token in (
-            "if (!pcv_audit_init(", "audit subsystem failed closed", "return 1;"
-        )),
+
+        "main_fail_closed": "audit subsystem failed closed" in main and _guarded(main, "pcv_audit_init", r"return\s+1\s*;"),
         "health_wiring": all(token in rest for token in (
             '"audit_chain"', "pcv_audit_get_chain_health()",
             "audit.current_ok", "audit.historical_break"

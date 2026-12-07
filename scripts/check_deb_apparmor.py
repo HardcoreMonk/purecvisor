@@ -44,6 +44,7 @@
 
 
    
+
 import argparse
 import re
 import sys
@@ -378,7 +379,28 @@ def check_helper(helper: str):
     return bad
 
 
+DAEMON_PROFILE_HEAD = re.compile(
+    r"^(?:profile\s+\S+\s+)?/usr/local/bin/purecvisorsd(?:\s+flags=\([^)]*\))?\s*\{$")
+
+def daemon_profile_rules(code: str) -> str:
+
+    out, depth, in_daemon = [], 0, False
+    for line in code.splitlines():
+        s = line.strip()
+        if s.endswith("{"):
+            depth += 1
+            if depth == 1:
+                in_daemon = DAEMON_PROFILE_HEAD.match(s) is not None
+        elif s == "}":
+            depth = max(depth - 1, 0)
+            if depth == 0:
+                in_daemon = False
+        elif in_daemon and depth == 1:
+            out.append(line)
+    return "\n".join(out)
+
 def check_profile(profile: str):
+
 
 
 
@@ -397,6 +419,20 @@ def check_profile(profile: str):
         bad.append("[불변식8] opt-in AppArmor 프로필에 "
                    "`/usr/local/bin/pcvctl Ux,` 규칙이 없다 — "
                    "실행 중 볼륨 detach의 NS 정리 자식(pcvctl container volume-ns-detach)이 차단된다")
+    for m in re.finditer(r"^[ \t]*((?:(?:audit|owner|allow|deny)[ \t]+)*)(/etc/NetworkManager\S*)[ \t]+([A-Za-z]+)[ \t]*,",
+                         code, re.M):
+        if "w" in m.group(3) and "deny" not in m.group(1).split():
+            bad.append("[불변식9] opt-in AppArmor 프로필에 NetworkManager 설정 쓰기 규칙이 있다: "
+                       f"`{m.group(2)} {m.group(3)},` — 제품은 NetworkManager 상태를 읽기만 한다")
+    daemon = daemon_profile_rules(code)
+    if not re.search(r"^\s*/\{usr/,\}bin/nmcli\s+Ux,\s*$", daemon, re.M):
+        bad.append("[불변식10] opt-in AppArmor 프로필의 데몬 블록에 "
+                   "`/{usr/,}bin/nmcli Ux,` 규칙이 없다 — "
+                   "전용 업링크의 NetworkManager 상태 읽기가 차단된다")
+    if not re.search(r"^\s*/\{usr/,\}bin/systemctl\s+Ux,\s*$", daemon, re.M):
+        bad.append("[불변식11] opt-in AppArmor 프로필의 데몬 블록에 "
+                   "`/{usr/,}bin/systemctl Ux,` 규칙이 없다 — "
+                   "NetworkManager 유닛 상태 읽기(is-enabled·is-active)가 차단돼 꺼 둔 호스트의 전용 브리지가 거부된다")
     return bad
 
 
@@ -429,7 +465,7 @@ def main(argv=None) -> int:
               "(docs/adr/0028-*.md 결정 2)", file=sys.stderr)
         return 1
     print("[PASS] 2.0 deb: 프로필 미로드 + disable 심링크 + 로드분 해제 + "
-          "헬퍼 ADR-0028 경고 + opt-in OVS 조회·NS 정리 자식 실행 규칙")
+          "헬퍼 ADR-0028 경고 + opt-in OVS 조회·NS 정리 자식·nmcli·systemctl 실행 규칙 + NetworkManager 쓰기 규칙 없음")
     return 0
 
 

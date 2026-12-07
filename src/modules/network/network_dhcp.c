@@ -76,9 +76,12 @@
 #include <unistd.h>
 
 #include "modules/network/network_dhcp.h"
+#include "modules/network/network_record.h"
 #include "../../utils/pcv_validate.h"
 #include "../../utils/pcv_spawn.h"
 #include "../../utils/pcv_log.h"
+#include "modules/dispatcher/rpc_utils.h"
+#include "api/uds_server.h"
 
                                                          
                                                                 
@@ -105,7 +108,7 @@ gboolean network_dhcp_stop(const gchar *bridge_name, GError **error) {
     }
 
     gchar *pid_path = g_strdup_printf(
-        PCV_NETWORK_RUNDIR "/dnsmasq-%s.pid", bridge_name);
+        "%s/dnsmasq-%s.pid", pcv_network_rundir(), bridge_name);
     gchar *pid_text = NULL;
     if (!g_file_get_contents(pid_path, &pid_text, NULL, NULL)) {
         g_free(pid_path);
@@ -187,6 +190,25 @@ gboolean network_dhcp_stop(const gchar *bridge_name, GError **error) {
     g_free(pid_text);
     g_free(pid_path);
     return TRUE;
+}
+
+#define PCV_DHCP_BOOT_ATTEMPTS 10
+
+gboolean
+network_dhcp_converge_on_boot(const gchar *bridge_name, const gchar *cidr, GError **error)
+{
+    for (guint attempt = 1; ; attempt++) {
+        GError *local = NULL;
+        if (network_dhcp_start_ex(bridge_name, cidr, TRUE, NULL, &local))
+            return TRUE;
+        if (attempt >= PCV_DHCP_BOOT_ATTEMPTS || !g_error_matches(local, G_IO_ERROR, G_IO_ERROR_TIMED_OUT)) {
+            g_propagate_error(error, local);
+            return FALSE;
+        }
+        PCV_LOG_WARN("network", "DHCP boot convergence for %s: attempt %u/%d timed out (%s) — retrying",
+                     bridge_name, attempt, PCV_DHCP_BOOT_ATTEMPTS, local->message);
+        g_clear_error(&local);
+    }
 }
 
                                                   
@@ -667,5 +689,20 @@ gboolean network_dhcp_release_overlay_ip(const gchar *ep_name,
     g_unlink(lease_path);
 
     g_free(conf_path); g_free(pid_path); g_free(lease_path);
+    return TRUE;
+}
+
+gboolean
+network_dhcp_refuse_user_dns(const gchar *mode, JsonObject *params, const gchar *rpc_id,
+                             UdsServer *server, GSocketConnection *connection)
+{
+    if ((mode && g_strcmp0(mode, "nat") != 0 && g_strcmp0(mode, "isolated") != 0) ||
+        !json_object_has_member(params, "dns_enabled") ||
+        !json_object_get_boolean_member(params, "dns_enabled"))
+        return FALSE;
+    gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
+        "dns_enabled is not supported for nat or isolated networks; omit it");
+    pure_uds_server_send_response(server, connection, resp);
+    g_free(resp);
     return TRUE;
 }

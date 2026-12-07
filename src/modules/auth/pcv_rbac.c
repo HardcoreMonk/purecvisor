@@ -859,7 +859,7 @@ _method_min_role(const gchar *method)
                                                                                  
                                                                                  
                                                                       
-        "iso.list", "vm.limit", "ovn.status", "vpc.list", "vpc.get", "vpc.subnet.list",
+        "iso.list", "ovn.status", "vpc.list", "vpc.get", "vpc.subnet.list",
         "vpc.attachment.list", "vpc.service.list", "vpc.status", "vm.delete.status", "vm.guest.agent.status",
                                                                                
                                                                                       
@@ -889,6 +889,7 @@ _method_min_role(const gchar *method)
             return PCV_ROLE_VIEWER;
     }
 
+    if (g_strcmp0(method, "container.env.list") == 0) return PCV_ROLE_ADMIN;
                                                         
     if (g_str_has_suffix(method, ".list") ||
         g_str_has_suffix(method, ".get")  ||

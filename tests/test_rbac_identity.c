@@ -563,9 +563,45 @@ test_identity_delete_handler_closes_subject_connections(void)
     id_teardown();
 }
 
+extern void pcv_test_audit_reset(void);
+extern gint pcv_test_audit_call_count(void);
+extern const gchar *pcv_test_audit_method_at(gint row);
+extern const gchar *pcv_test_audit_source_at(gint row);
+
+static void
+test_identity_login_audit_src_ip(void)
+{
+    id_setup();
+    GError *err = NULL;
+    g_assert_true(pcv_rbac_user_create("ipuser", "Str0ng!Passw0rd", PCV_ROLE_VIEWER, NULL, &err));
+    g_assert_no_error(err);
+    g_autofree gchar *nonce = user_nonce("ipuser");
+    g_autofree gchar *refresh = NULL;
+    pcv_test_audit_reset();
+    g_autofree gchar *access = pcv_rbac_issue_tokens_from("ipuser", nonce, "203.0.113.7", &refresh, &err);
+    g_assert_no_error(err);
+    g_assert_nonnull(access);
+    g_assert_cmpint(pcv_test_audit_call_count(), ==, 1);
+    g_assert_cmpstr(pcv_test_audit_method_at(0), ==, "auth.login");
+    g_assert_cmpstr(pcv_test_audit_source_at(0), ==, "203.0.113.7");
+
+    static const struct { const char *path, *call; } callers[] = {
+        { "src/api/rest_login.c", "pcv_rbac_issue_tokens_from(username, identity_nonce, client_ip," },
+        { "src/api/rest_auth_endpoints.c", "pcv_rbac_issue_tokens_from(username, pending_nonce, client_ip," },
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(callers); i++) {
+        g_autofree gchar *source = NULL;
+        g_assert_true(g_file_get_contents(callers[i].path, &source, NULL, NULL));
+        g_assert_nonnull(strstr(source, callers[i].call));
+    }
+
+    id_teardown();
+}
+
 void
 test_rbac_identity_register(void)
 {
+    g_test_add_func("/rbac/identity/login_audit_src_ip", test_identity_login_audit_src_ip);
     g_test_add_func("/rbac/identity/lookup_three_states", test_identity_lookup_three_states);
     g_test_add_func("/rbac/identity/create_and_recreate_nonce", test_identity_create_and_recreate_nonce);
     g_test_add_func("/rbac/identity/delete_revokes_sessions_and_totp", test_identity_delete_revokes_sessions_and_totp);

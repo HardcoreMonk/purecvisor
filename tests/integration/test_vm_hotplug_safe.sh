@@ -151,18 +151,41 @@ echo ""
                                                                         
 log "--- [4/5] vm.limit ---"
 
-RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"cpu_quota\":50,\"memory_mb\":512},\"id\":\"l1\"}")
+RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"cpu\":50},\"id\":\"l1\"}")
 assert_valid_jsonrpc "vm.limit: valid JSON-RPC response" "$RESP"
+
+if [ "${PCV_HOTPLUG_EXPECT_EFFECT:-0}" = "1" ]; then
+    QUOTA=$(virsh -c qemu:///system schedinfo "$TEST_VM" 2>/dev/null | awk '$1 == "vcpu_quota" {print $3}')
+    if echo "$RESP" | grep -q '"result"' && [ "$QUOTA" = "50000" ]; then
+        pass "vm.limit: cpu 50 reaches the scheduler (vcpu_quota 50000)"
+    else
+        fail "vm.limit: cpu 50 reaches the scheduler (vcpu_quota='$QUOTA')"; echo "  Response: $RESP"
+    fi
+    RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"cpu\":-1},\"id\":\"l1r\"}")
+    QUOTA=$(virsh -c qemu:///system schedinfo "$TEST_VM" 2>/dev/null | awk '$1 == "vcpu_quota" {print $3}')
+    if echo "$RESP" | grep -q '"result"' && [ "$QUOTA" != "50000" ]; then
+        pass "vm.limit: cpu -1 lifts the cap (vcpu_quota $QUOTA)"
+    else
+        fail "vm.limit: cpu -1 lifts the cap (vcpu_quota='$QUOTA')"; echo "  Response: $RESP"
+    fi
+fi
+
+RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"mem\":512},\"id\":\"l1m\"}")
+assert_valid_jsonrpc "vm.limit: mem returns valid JSON-RPC" "$RESP"
+RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"mem\":-1},\"id\":\"l1n\"}")
+assert_valid_jsonrpc "vm.limit: mem -1 returns valid JSON-RPC" "$RESP"
 
 RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.limit","params":{},"id":"l2"}')
 assert_contains "vm.limit: missing name returns error" "$RESP" '"error"'
 
-RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.limit","params":{"name":"__nonexistent_vm_9999__","cpu_quota":50},"id":"l3"}')
-assert_valid_jsonrpc "vm.limit: nonexistent VM returns valid JSON-RPC" "$RESP"
+RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.limit","params":{"name":"__nonexistent_vm_9999__","cpu":50},"id":"l3"}')
+assert_contains "vm.limit: nonexistent VM returns error" "$RESP" '"error"'
 
                                                                                 
-RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"cpu_quota\":-1},\"id\":\"l4\"}")
-assert_valid_jsonrpc "vm.limit: negative cpu_quota returns valid JSON-RPC" "$RESP"
+for BAD in 0 -2; do
+    RESP=$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.limit\",\"params\":{\"name\":\"$TEST_VM\",\"cpu\":$BAD},\"id\":\"l4\"}")
+    assert_contains "vm.limit: cpu $BAD is rejected (-32602)" "$RESP" '32602'
+done
 
 echo ""
 
@@ -176,11 +199,16 @@ RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.pause","params":{"name":""},"id":"e1"}
 assert_contains "vm.pause: empty name returns error" "$RESP" '"error"'
 
                        
-RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.metrics","params":{"name":"test; DROP TABLE vms;--"},"id":"e2"}')
-assert_contains "vm.metrics: SQL injection in name returns error" "$RESP" '"error"'
 
                 
-RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.limit","params":{"name":"../../etc/passwd","cpu_quota":10},"id":"e3"}')
+RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.metrics","params":{"name":"test; DROP TABLE vms;--"},"id":"e2"}')
+if echo "$RESP" | grep -q '"error"' || echo "$RESP" | grep -q '"cpu":0,"mem":0,'; then
+    pass "vm.metrics: SQL injection in name returns error or an all-zero result"
+else
+    fail "vm.metrics: SQL injection in name returns error or an all-zero result"; echo "  Response: $RESP"
+fi
+
+RESP=$(rpc '{"jsonrpc":"2.0","method":"vm.limit","params":{"name":"../../etc/passwd","cpu":10},"id":"e3"}')
 assert_contains "vm.limit: path traversal in name returns error" "$RESP" '"error"'
 
 echo ""

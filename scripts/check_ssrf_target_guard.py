@@ -81,6 +81,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gate_structure import guard_violations
+
 ROOT = Path(__file__).resolve().parent.parent
 SRC = ROOT / "src"
 
@@ -161,6 +164,19 @@ def file_calls_helper(path: Path) -> bool:
     return bool(CALL_RE.search(strip_code(text)))
 
 
+def ignored_results(paths) -> tuple[int, list]:
+
+    uses, violations = 0, []
+    for path in paths:
+        path = Path(path)
+        if not path.exists() or path.name == "pcv_ssrf.c":
+            continue
+        count, found = guard_violations(path.read_text(errors="replace"), HELPER,
+                                        must_end=r"return[^;{}]*;|goto\s+\w+\s*;", label=path.name)
+        uses += count
+        violations += found
+    return uses, violations
+
 def helper_defined() -> bool:
                                                                       
     for p in sorted((SRC / "utils").rglob("*.c")):
@@ -209,6 +225,12 @@ def main(argv=None) -> int:
 
     if argv:
         missing = find_missing_calls(argv)
+        _, weakened = ignored_results(argv)
+        if weakened and not missing:
+            print("[FAIL] " + HELPER + " 판정 결과를 쓰지 않는 호출:", file=sys.stderr)
+            for item in weakened:
+                print(f"  - {item}", file=sys.stderr)
+            return 1
         print(f"[check-ssrf-target-guard] 대상 {len(argv)}개 / "
               f"{HELPER} 호출 누락 {len(missing)}개 (단일 파일 모드)")
         if missing:
@@ -228,7 +250,11 @@ def main(argv=None) -> int:
           f"{HELPER} 호출 누락 {len(missing)}개 / 헬퍼 정의 {'예' if hd else '아니오'} / "
           f"webpush 사이트 {len(WP_TARGET_RELS)}개 / {WP_HELPER} 호출 누락 {len(wp_missing)}개")
 
+    uses, weakened = ignored_results(sorted(SRC.rglob("*.c")))
     fails = []
+    if uses < len(TARGET_RELS):
+        fails.append(f"{HELPER} 거부 가드 {uses}곳 — 대상 {len(TARGET_RELS)}곳보다 적다")
+    fails += weakened
     if missing:
         fails.append(f"{HELPER} 호출 누락 {len(missing)}건: {', '.join(missing)}")
     if not hd:

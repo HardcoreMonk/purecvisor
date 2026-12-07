@@ -72,6 +72,7 @@ void pcv_zfs_pool_lock_shutdown(void);
                                                                                                    
                                                                     
                                                       
+gboolean pcv_zfs_pool_trylock(const gchar *pool, const gchar *op, GError **error);
                                 
   
                                                   

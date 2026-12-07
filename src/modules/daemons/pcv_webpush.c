@@ -303,26 +303,20 @@ _addr_blocked(GInetAddress *addr)
   
                                                
   
-                                                 
-                                                   
-                   
+                                                            
+                                                            
   
              
-                                                        
-                              
-                                                        
-                                        
-                                                         
-                                            
+                                                                         
+                                                                        
+                                                                  
                                                          
   
-                                                           
-                                                                 
-                      
+                                                                          
+                                                       
                                             
                                           
-                                                   
-                                             
+                                                                      
                                                               
                                       
                                                     
@@ -786,6 +780,12 @@ _send_one(const WpBatch *b, const WpSub *sub)
     guchar *body  = NULL;
     gsize   blen  = 0;
 
+                                                                                  
+    if (!pcv_webpush_endpoint_allowed(sub->endpoint, &err)) {
+        PCV_LOG_WARN(WP_LOG_DOM, "푸시 발송 거부(%.80s): %s", sub->endpoint, err != NULL ? err->message : "unknown");
+        g_clear_error(&err);
+        return 0;
+    }
                                                           
                                                  
     if (!pcv_webpush_encrypt((const guchar *)b->payload, b->payload_len,
@@ -1148,7 +1148,7 @@ pcv_webpush_shutdown(void)
     g_mutex_unlock(&G.mu);
 
                                                    
-                                                
+                                                                                    
     gboolean drained = pcv_webpush_wait_idle();
 
     g_mutex_lock(&G.mu);

@@ -92,6 +92,7 @@
                                                                        
    
 #include "sriov_manager.h"
+#include "sriov_domain_pci.h"
 #include "utils/pcv_spawn.h"
 #include "utils/pcv_log.h"
 #include "../../include/purecvisor/pcv_validate.h"
@@ -99,8 +100,6 @@
 #include <stdio.h>
 #include <errno.h>
 #include <glib/gstdio.h>
-#include <libxml/parser.h>
-#include <libxml/tree.h>
 
 #define SRIOV_LOG_DOM    "sriov_manager"
 #define SRIOV_SYSFS_NET  "/sys/class/net"
@@ -377,7 +376,7 @@ _sriov_restore_vf_driver(const gchar *pci_addr, const gchar *original_driver,
 static gboolean
 _pf_supports_sriov(const gchar *pf)
 {
-    gchar *path = g_strdup_printf("%s/%s/device/sriov_totalvfs", SRIOV_SYSFS_NET, pf);
+    gchar *path = g_strdup_printf("%s/%s/device/sriov_totalvfs", _sriov_sysfs_net(), pf);
     gchar *content = NULL;
     gboolean ok = g_file_get_contents(path, &content, NULL, NULL);
     g_free(path);
@@ -404,7 +403,7 @@ _pf_supports_sriov(const gchar *pf)
 static gint
 _pf_current_vfs(const gchar *pf)
 {
-    gchar *path = g_strdup_printf("%s/%s/device/sriov_numvfs", SRIOV_SYSFS_NET, pf);
+    gchar *path = g_strdup_printf("%s/%s/device/sriov_numvfs", _sriov_sysfs_net(), pf);
     gchar *content = NULL;
     gint num = 0;
     if (g_file_get_contents(path, &content, NULL, NULL) && content)
@@ -428,7 +427,7 @@ _pf_current_vfs(const gchar *pf)
 static gint
 _pf_max_vfs(const gchar *pf)
 {
-    gchar *path = g_strdup_printf("%s/%s/device/sriov_totalvfs", SRIOV_SYSFS_NET, pf);
+    gchar *path = g_strdup_printf("%s/%s/device/sriov_totalvfs", _sriov_sysfs_net(), pf);
     gchar *content = NULL;
     gint num = 0;
     if (g_file_get_contents(path, &content, NULL, NULL) && content)
@@ -436,6 +435,52 @@ _pf_max_vfs(const gchar *pf)
     g_free(content);
     g_free(path);
     return num;
+}
+
+static gboolean
+_sriov_pf_vfs_idle(const gchar *pf, GError **error)
+{
+    g_autofree gchar *device = g_build_filename(_sriov_sysfs_net(), pf, "device", NULL);
+    g_autoptr(GError) dir_error = NULL;
+    g_autoptr(GDir) dir = g_dir_open(device, 0, &dir_error);
+    if (!dir) {
+        if (g_error_matches(dir_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+            return TRUE;
+        g_set_error(error, g_quark_from_static_string("sriov"), 19,
+                    "Cannot verify whether VFs of PF '%s' are in use: %s", pf, dir_error->message);
+        return FALSE;
+    }
+
+    const gchar *entry = NULL;
+    while ((entry = g_dir_read_name(dir)) != NULL) {
+        if (!g_str_has_prefix(entry, "virtfn"))
+            continue;
+        g_autofree gchar *vf_link = g_build_filename(device, entry, NULL);
+        g_autoptr(GError) link_error = NULL;
+        g_autofree gchar *vf_target = g_file_read_link(vf_link, &link_error);
+        if (!vf_target) {
+            g_set_error(error, g_quark_from_static_string("sriov"), 19,
+                        "Cannot verify whether %s of PF '%s' is in use: %s", entry, pf, link_error->message);
+            return FALSE;
+        }
+        g_autofree gchar *bdf = g_path_get_basename(vf_target);
+        g_autofree gchar *driver_link = _sriov_pci_device_attr_path(bdf, "driver");
+        g_autofree gchar *driver_target = g_file_read_link(driver_link, &link_error);
+        if (!driver_target) {
+            if (g_error_matches(link_error, G_FILE_ERROR, G_FILE_ERROR_NOENT))
+                continue;
+            g_set_error(error, g_quark_from_static_string("sriov"), 19,
+                        "Cannot verify whether VF %s of PF '%s' is in use: %s", bdf, pf, link_error->message);
+            return FALSE;
+        }
+        g_autofree gchar *driver = g_path_get_basename(driver_target);
+        if (strstr(driver, "vfio") || g_str_equal(driver, "pci-stub") || g_str_equal(driver, "pciback")) {
+            g_set_error(error, g_quark_from_static_string("sriov"), 19,
+                        "VF %s of PF '%s' is in use (bound to %s); detach it from the VM first", bdf, pf, driver);
+            return FALSE;
+        }
+    }
+    return TRUE;
 }
 
                                                                      
@@ -593,11 +638,18 @@ pcv_sriov_enable(const gchar *pf, gint num_vfs, GError **error)
         return FALSE;
     }
 
-    gchar *path = g_strdup_printf("%s/%s/device/sriov_numvfs", SRIOV_SYSFS_NET, pf);
+    gchar *path = g_strdup_printf("%s/%s/device/sriov_numvfs", _sriov_sysfs_net(), pf);
     gchar *val = g_strdup_printf("%d", num_vfs);
 
                                                                
     g_mutex_lock(&G.mu);
+
+    if (!_sriov_pf_vfs_idle(pf, error)) {
+        g_mutex_unlock(&G.mu);
+        g_free(path);
+        g_free(val);
+        return FALSE;
+    }
                                                
                                                                 
     gint current = _pf_current_vfs(pf);
@@ -651,6 +703,11 @@ pcv_sriov_disable(const gchar *pf, GError **error)
     gchar *path = g_strdup_printf("%s/%s/device/sriov_numvfs", _sriov_sysfs_net(), pf);
 
     g_mutex_lock(&G.mu);
+    if (!_sriov_pf_vfs_idle(pf, error)) {
+        g_mutex_unlock(&G.mu);
+        g_free(path);
+        return FALSE;
+    }
     GError *werr = NULL;
     gboolean ok = _write_sysfs(path, "0", &werr);
     g_mutex_unlock(&G.mu);
@@ -1057,8 +1114,8 @@ pcv_sriov_attach_vm(const gchar *vm_name, const gchar *pf,
 
     if (ok) {
                                                   
-        const gchar *argv[] = {_sriov_virsh_path(), "attach-device", vm_name, xml_path,
-                               "--live", NULL};                                
+        const gchar *argv[] = {_sriov_virsh_path(), "attach-device", "--live", "--",
+                               vm_name, xml_path, NULL};
         gchar *serr = NULL;
         ok = pcv_spawn_sync(argv, NULL, &serr, error);
         if (!ok)
@@ -1095,48 +1152,6 @@ out:
                                                       
                                                          
                                 
-static xmlNodePtr
-_sriov_xml_child(xmlNodePtr parent, const gchar *name)
-{
-    for (xmlNodePtr node = parent ? parent->children : NULL;
-         node; node = node->next) {
-        if (node->type == XML_ELEMENT_NODE &&
-            xmlStrEqual(node->name, (const xmlChar *)name))
-            return node;
-    }
-    return NULL;
-}
-
-                                                 
-                                             
-                                                            
-                                             
-static gboolean
-_sriov_xml_pci_prop(xmlNodePtr node, const gchar *name,
-                    guint max_value, guint *value_out)
-{
-    xmlChar *raw = xmlGetProp(node, (const xmlChar *)name);
-    if (!raw)
-        return FALSE;
-
-    errno = 0;
-    gchar *end = NULL;
-    const gchar *text = (const gchar *)raw;
-    guint base = (g_str_has_prefix(text, "0x") ||
-                  g_str_has_prefix(text, "0X")) ? 16 : 10;
-    guint64 value = g_ascii_strtoull(text, &end, base);
-    gboolean ok = errno == 0 && end != (gchar *)raw && *end == '\0' &&
-                  value <= max_value;
-    if (ok)
-        *value_out = (guint)value;
-    xmlFree(raw);
-    return ok;
-}
-
-                           
-                                                                   
-                                                          
-                                            
                                                                     
                                                          
   
@@ -1144,117 +1159,7 @@ _sriov_xml_pci_prop(xmlNodePtr node, const gchar *name,
                                               
                                             
 static gboolean
-_sriov_domain_xml_has_pci(const gchar *xml,
-                          guint domain, guint bus, guint slot, guint function,
-                          gboolean *present_out, GError **error)
-{
-    g_return_val_if_fail(present_out != NULL, FALSE);
-    *present_out = FALSE;
-
-    if (!xml || !*xml) {
-        g_set_error(error, g_quark_from_static_string("sriov"), 12,
-                    "libvirt returned empty domain XML");
-        return FALSE;
-    }
-
-    xmlDocPtr doc = xmlReadMemory(xml, (gint)strlen(xml),
-                                  "pcv-sriov-domain.xml", NULL,
-                                  XML_PARSE_NONET | XML_PARSE_NOERROR |
-                                  XML_PARSE_NOWARNING);
-    if (!doc) {
-        g_set_error(error, g_quark_from_static_string("sriov"), 12,
-                    "libvirt returned malformed domain XML");
-        return FALSE;
-    }
-
-    xmlNodePtr root = xmlDocGetRootElement(doc);
-    if (!root || !xmlStrEqual(root->name, (const xmlChar *)"domain")) {
-        xmlFreeDoc(doc);
-        g_set_error(error, g_quark_from_static_string("sriov"), 12,
-                    "libvirt domain XML has no <domain> root");
-        return FALSE;
-    }
-
-    xmlNodePtr devices = _sriov_xml_child(root, "devices");
-    for (xmlNodePtr hostdev = devices ? devices->children : NULL;
-         hostdev; hostdev = hostdev->next) {
-        if (hostdev->type != XML_ELEMENT_NODE ||
-            !xmlStrEqual(hostdev->name, (const xmlChar *)"hostdev"))
-            continue;
-
-        xmlChar *type = xmlGetProp(hostdev, (const xmlChar *)"type");
-        gboolean is_pci = type &&
-                          xmlStrEqual(type, (const xmlChar *)"pci");
-        xmlFree(type);
-        if (!is_pci)
-            continue;
-
-        xmlNodePtr source = _sriov_xml_child(hostdev, "source");
-        xmlNodePtr address = _sriov_xml_child(source, "address");
-        guint got_domain = 0, got_bus = 0, got_slot = 0, got_function = 0;
-        if (!address ||
-            !_sriov_xml_pci_prop(address, "domain", 0xffff, &got_domain) ||
-            !_sriov_xml_pci_prop(address, "bus", 0xff, &got_bus) ||
-            !_sriov_xml_pci_prop(address, "slot", 0x1f, &got_slot) ||
-            !_sriov_xml_pci_prop(address, "function", 0x7, &got_function))
-            continue;
-
-        if (got_domain == domain && got_bus == bus && got_slot == slot &&
-            got_function == function) {
-            *present_out = TRUE;
-            break;
-        }
-    }
-
-    xmlFreeDoc(doc);
-    return TRUE;
-}
-
-                                                  
-                                                  
-                                                                   
-static gboolean
-_sriov_live_domain_has_pci(const gchar *vm_name,
-                           guint domain, guint bus, guint slot, guint function,
-                           gboolean *present_out, GError **error)
-{
-    const gchar *argv[] = {_sriov_virsh_path(), "dumpxml", vm_name, NULL};
-    gchar *stdout_text = NULL;
-    gchar *stderr_text = NULL;
-    GError *local_error = NULL;
-    gboolean ok = pcv_spawn_sync(argv, &stdout_text, &stderr_text,
-                                 &local_error);
-    if (!ok) {
-        PCV_LOG_WARN(SRIOV_LOG_DOM, "virsh dumpxml failed for '%s': %s",
-                     vm_name, stderr_text ? stderr_text : "(null)");
-        if (error && local_error)
-            g_propagate_error(error, local_error);
-        else
-            g_clear_error(&local_error);
-        if (error && !*error)
-            g_set_error(error, g_quark_from_static_string("sriov"), 13,
-                        "Cannot inspect live domain XML for VM '%s'", vm_name);
-    } else {
-        ok = _sriov_domain_xml_has_pci(stdout_text, domain, bus, slot,
-                                       function, present_out, error);
-    }
-
-    g_free(stderr_text);
-    g_free(stdout_text);
-    return ok;
-}
-
-
-
-
-
-
-
-
-
-
-static gboolean
-_sriov_restore_detached_vf_driver(const gchar *pci_addr, GError **error)
+_sriov_restore_detached_vf_driver(const gchar *vm_name, const gchar *pci_addr, GError **error)
 {
     gchar *device_path = g_build_filename(_sriov_pci_sysfs_devices(),
                                            pci_addr, NULL);
@@ -1279,6 +1184,25 @@ _sriov_restore_detached_vf_driver(const gchar *pci_addr, GError **error)
         g_free(physfn_path);
         g_free(device_path);
         return FALSE;
+    }
+
+    guint domain = 0, bus = 0, slot = 0, function = 0;
+    sscanf(pci_addr, "%x:%x:%x.%x", &domain, &bus, &slot, &function);
+    gboolean used_elsewhere = FALSE;
+    g_autoptr(GError) usage_error = NULL;
+    gboolean usage_known = pcv_sriov_other_domain_uses_pci(_sriov_virsh_path(), vm_name, domain, bus, slot, function,
+                                                        &used_elsewhere, &usage_error);
+    if (!usage_known || used_elsewhere) {
+        if (!usage_known)
+            g_set_error(error, g_quark_from_static_string("sriov"), 18,
+                        "Cannot verify whether another VM uses PCI %s; native driver not restored: %s",
+                        pci_addr, usage_error ? usage_error->message : "unknown");
+        else
+            PCV_LOG_WARN(SRIOV_LOG_DOM, "PCI %s is used by another running VM; native driver not restored",
+                         pci_addr);
+        g_free(physfn_path);
+        g_free(device_path);
+        return usage_known;
     }
 
     gchar *driver_link = g_build_filename(device_path, "driver", NULL);
@@ -1397,8 +1321,8 @@ pcv_sriov_detach_vm(const gchar *vm_name, const gchar *pci_addr, GError **error)
     g_free(xml);
 
     if (ok) {
-        const gchar *argv[] = {_sriov_virsh_path(), "detach-device", vm_name,
-                               xml_path, "--live", NULL};
+        const gchar *argv[] = {_sriov_virsh_path(), "detach-device", "--live", "--",
+                               vm_name, xml_path, NULL};
 
                                                              
                                                  
@@ -1409,7 +1333,7 @@ pcv_sriov_detach_vm(const gchar *vm_name, const gchar *pci_addr, GError **error)
 
         gboolean present = FALSE;
         GError *query_error = NULL;
-        ok = _sriov_live_domain_has_pci(vm_name, domain, bus, slot, func,
+        ok = pcv_sriov_live_domain_has_pci(_sriov_virsh_path(), vm_name, domain, bus, slot, func,
                                         &present, &query_error);
         if (!ok) {
             if (error && query_error)
@@ -1429,7 +1353,7 @@ pcv_sriov_detach_vm(const gchar *vm_name, const gchar *pci_addr, GError **error)
 
                 gboolean present_after = TRUE;
                 GError *post_query_error = NULL;
-                gboolean inspected = _sriov_live_domain_has_pci(
+                gboolean inspected = pcv_sriov_live_domain_has_pci(_sriov_virsh_path(),
                     vm_name, domain, bus, slot, func, &present_after,
                     &post_query_error);
                 if (inspected && !present_after) {
@@ -1457,7 +1381,7 @@ pcv_sriov_detach_vm(const gchar *vm_name, const gchar *pci_addr, GError **error)
                                              
                 gboolean present_after = TRUE;
                 GError *post_query_error = NULL;
-                gboolean inspected = _sriov_live_domain_has_pci(
+                gboolean inspected = pcv_sriov_live_domain_has_pci(_sriov_virsh_path(),
                     vm_name, domain, bus, slot, func, &present_after,
                     &post_query_error);
                 if (inspected && !present_after) {
@@ -1492,7 +1416,7 @@ pcv_sriov_detach_vm(const gchar *vm_name, const gchar *pci_addr, GError **error)
         }
 
         if (ok && !present)
-            ok = _sriov_restore_detached_vf_driver(pci_addr, error);
+            ok = _sriov_restore_detached_vf_driver(vm_name, pci_addr, error);
 
         g_mutex_unlock(&G.mu);
     }

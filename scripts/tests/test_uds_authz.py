@@ -55,7 +55,7 @@ static void _uring_accept_cb(void *u, int result, void *data) {
 }
 static gboolean on_incoming_connection(void *s, void *c) {
     int peer_fd = g_socket_get_fd(sock);
-    if (!_uds_peer_is_root(peer_fd)) { close_it(); return TRUE; }
+    if (!_uds_peer_is_root(peer_fd)) { g_io_stream_close(c, NULL, NULL); return TRUE; }
     mode_t b = umask(0117);
     add_addr();
     umask(b);

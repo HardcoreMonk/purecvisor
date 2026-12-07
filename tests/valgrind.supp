@@ -48,3 +48,25 @@
    fun:syscall
    obj:*/libbpf.so*
 }
+
+{
+   glib-gio-module-scan-unreferenced-module
+   Memcheck:Leak
+   match-leak-kinds: definite
+   fun:calloc
+   fun:g_malloc0
+   fun:g_type_create_instance
+   ...
+   fun:g_io_module_new
+   fun:g_io_modules_scan_all_in_directory_with_scope
+}
+{
+   glib-gio-module-scan-unreferenced-module-name
+   Memcheck:Leak
+   match-leak-kinds: indirect
+   fun:malloc
+   fun:g_malloc
+   fun:g_strdup
+   fun:g_io_module_new
+   fun:g_io_modules_scan_all_in_directory_with_scope
+}

@@ -199,6 +199,22 @@ test_mode_host_readiness_table(void)
 }
 
 static void
+test_mode_vpc_managed_bridge_refused(void)
+{
+    ModeHost h = mode_host_new();
+    const gchar *msg = "VPC-managed bridges cannot be used by container.create";
+    for (const gchar *const *j = (const gchar *const[]){
+             "{\"network_bridge\":\"pcvstestmanaged\"}",
+             "{\"network_bridge\":\"pcvstestmanaged\",\"_pcv_caller_role\":2}",
+             "{\"network_bridge\":\"pcvstestmanaged\",\"_pcv_caller_role\":1}",
+             "{\"network_bridge\":\"pcvstestmanaged\",\"rootless\":false}", NULL }; *j; j++)
+        mode_expect(*j, TRUE, h.ready, FALSE, PURE_RPC_ERR_CONFLICT, msg);
+    mode_expect("{\"network_bridge\":\"br-plain\",\"_pcv_caller_role\":2}", TRUE, h.ready, TRUE, 1, NULL);
+    mode_expect("{\"_pcv_caller_role\":1}", TRUE, h.ready, TRUE, 1, NULL);
+    mode_host_free(&h);
+}
+
+static void
 test_info_json_privileged_field(void)
 {
     PcvLxcInfo info = { .name = "c1", .state_str = "RUNNING", .ip_addr = "10.0.3.5", .image = "ubuntu:noble",
@@ -387,6 +403,7 @@ void test_container_register(void) {
     g_test_add_func("/container/name/new_rejects_leading_dash", test_new_container_name_rejects_leading_dash);
     g_test_add_func("/container/mode/rootless_must_be_boolean", test_mode_rootless_must_be_boolean);
     g_test_add_func("/container/mode/privileged_requires_admin", test_mode_privileged_requires_admin);
+    g_test_add_func("/container/mode/vpc_managed_bridge_refused", test_mode_vpc_managed_bridge_refused);
     g_test_add_func("/container/mode/host_readiness_table",      test_mode_host_readiness_table);
     g_test_add_func("/container/list/info_json_privileged",      test_info_json_privileged_field);
     g_test_add_func("/container/mode/bridge_alias_normalizes",       test_bridge_alias_normalizes);

@@ -162,10 +162,10 @@ main	route:resource.unregister	libvirt	_scan_domains	virConnectListAllDomains
 main	route:resource.unregister	pool	_scan_domains	virt_conn_pool_acquire
 main	route:snapshot.schedule.status	spawn-unbounded	_list_auto_snapshots	pcv_spawn_sync
 main	route:sriov.attach	spawn-unbounded	pcv_sriov_attach_vm	pcv_spawn_sync
-main	route:sriov.detach	spawn-unbounded	_sriov_live_domain_has_pci	pcv_spawn_sync
+main	route:sriov.detach	spawn-bounded	pcv_sriov_other_domain_uses_pci	pcv_spawn_sync_timeout
 main	route:sriov.detach	spawn-unbounded	pcv_sriov_detach_vm	pcv_spawn_sync
+main	route:sriov.detach	spawn-unbounded	pcv_sriov_live_domain_has_pci	pcv_spawn_sync
 main	route:sriov.set	spawn-unbounded	pcv_sriov_set	pcv_spawn_sync
-main	route:storage.pool.destroy	spawn-unbounded	purecvisor_zfs_destroy_pool	pcv_spawn_sync
 main	route:storage.pool.forecast	spawn-unbounded	pcv_zfs_pool_forecast	pcv_spawn_sync
 main	route:storage.pool.scrub	spawn-unbounded	purecvisor_zfs_scrub_pool	pcv_spawn_sync
 main	route:suricata.status	spawn-bounded	pcv_suricata_probe	pcv_spawn_sync_timeout
@@ -242,7 +242,7 @@ main	route:vm.rename	libvirt	pure_virt_get_domain	virDomainLookupByName
 main	route:vm.rename	libvirt	pure_virt_get_domain	virDomainLookupByUUIDString
 main	route:vm.rename	pool	handle_vm_rename_request	virt_conn_pool_acquire
 main	route:vm.rename	spawn-unbounded	_vm_rename_zfs_exists	pcv_spawn_sync
-main	route:vm.rename	spawn-unbounded	_vm_rename_zfs_rename	pcv_spawn_sync
+main	route:vm.rename	spawn-unbounded	_zfs_rename_try	pcv_spawn_sync
 main	route:vm.set_bandwidth	libvirt	handle_vm_set_bandwidth	virDomainSetInterfaceParameters
 main	route:vm.set_bandwidth	libvirt	pure_virt_get_domain	virDomainLookupByName
 main	route:vm.set_bandwidth	libvirt	pure_virt_get_domain	virDomainLookupByUUIDString

@@ -142,7 +142,7 @@ pcv_rest_login_run(const PcvRestLoginRequest *in, PcvRestLoginResult *out)
         }
 
         if (present)
-            token = pcv_rbac_issue_tokens(username, identity_nonce, &refresh, &err);
+            token = pcv_rbac_issue_tokens_from(username, identity_nonce, client_ip, &refresh, &err);
     } else if (have_creds && bootstrap_configured &&
                pcv_rest_auth_should_fallback_bootstrap(username, password,
                    cfg_user, cfg_pass, pcv_rbac_user_exists(username) != PCV_USER_ABSENT)) {

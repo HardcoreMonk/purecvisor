@@ -95,6 +95,7 @@
 #include <errno.h>
 #include "api/dispatcher_policy.h"
 #include "modules/dispatcher/dispatcher_shared.h"
+#include "modules/virt/vm_manager_internal.h"
 #include "api/dispatcher_owner_scope.h"
 #include "modules/dispatcher/handler_vm_ova.h"
 #include "modules/resource/resource_gate.h"
@@ -581,6 +582,7 @@ typedef struct {
     PcvJobRef *job_ref;                                     
     PcvVmLock *lock;                                                               
     PcvResPin ova_pin;                                                                   
+    gchar *owner;
 } OvaImportCtx;
 
                                                                        
@@ -598,6 +600,7 @@ static void _free_ova_import_ctx(gpointer data) {
     g_free(ctx->vm_name);
     g_free(ctx->pool);
     g_free(ctx->image_dir);
+    g_free(ctx->owner);
     pcv_job_unref(ctx->job_ref);
     g_free(ctx->job_id);
     g_free(ctx);
@@ -1019,6 +1022,19 @@ static void _ova_import_worker(GTask *task, gpointer source_obj,
             goto import_define_fail;
         }
 
+        if (ctx->owner && *ctx->owner) {
+            gchar *owned_xml = pcv_vm_xml_with_owner_metadata(domain_xml, ctx->owner);
+            g_free(domain_xml);
+            domain_xml = owned_xml;
+            if (!domain_xml || !strstr(domain_xml, "<pcv:owner")) {
+                g_warning("[OVA-Import] could not add owner metadata for %s", ctx->vm_name);
+                terminal_result = g_strdup("\"owner metadata failed\"");
+                audit_error = "owner metadata failed";
+                g_free(domain_xml);
+                goto import_define_fail;
+            }
+        }
+
         pcv_job_progress(ctx->job_ref, 90,
                               "Defining imported VM as shutoff domain");
         virConnectPtr conn = virt_conn_pool_acquire();
@@ -1141,6 +1157,13 @@ void handle_vm_import_ova(JsonObject *params, const gchar *rpc_id,
     if (!pcv_validate_vm_name(name)) {
         gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
             "Invalid VM name — must be alphanumeric/hyphen/underscore, 1-63 chars");
+        pure_uds_server_send_response(server, connection, e); g_free(e);
+        return;
+    }
+
+    if (name[0] == '-') {
+        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
+            "VM name must not start with '-'");
         pure_uds_server_send_response(server, connection, e); g_free(e);
         return;
     }
@@ -1317,6 +1340,7 @@ void handle_vm_import_ova(JsonObject *params, const gchar *rpc_id,
     ctx->lock = op_lock;                                                    
     op_lock = NULL;
     ctx->ova_pin = ova_pin;                               
+    ctx->owner = g_strdup(pcv_disp_json_string_member(params, "_pcv_caller_sub"));
     free(real_ova);
     g_free(job_id);
 

@@ -104,6 +104,10 @@ def _family_root(mutate=None):
             text = p.read_text()
             (root / rel).parent.mkdir(parents=True, exist_ok=True)
             (root / rel).write_text(mutate(rel, text) if mutate else text)
+
+        header = "src/api/rest_internal.h"
+        (root / header).parent.mkdir(parents=True, exist_ok=True)
+        (root / header).write_text((ROOT / header).read_text())
         saved = check_security_headers.REST_ROOT
         check_security_headers.REST_ROOT = root
         try:
@@ -145,6 +149,13 @@ def test_family_mode_without_ui_block_fails():
         rc, out = _main_rc()
     assert rc == 1 and "찾지 못함" in out, out
 
+
+def test_family_mode_direct_error_write_in_skeleton_fails():
+
+    inject = "static void x(SoupServerMessage *m) { soup_server_message_set_response(m, \"application/json\", 0, \"{}\", 2); }\n"
+    with _family_root(lambda rel, t: t + inject if rel == "src/api/rest_server.c" else t):
+        rc, out = _main_rc()
+    assert rc == 1 and "rest_server.c" in out and "직접" in out, out
 
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]

@@ -38,6 +38,9 @@
 #include <glib.h>
 #include <glib/gstdio.h>
 #include <string.h>
+#include <sys/stat.h>
+#include <unistd.h>
+#include <fcntl.h>
 #include "../src/utils/pcv_log.h"
 #include "test_host_isolation.h"
 
@@ -193,6 +196,62 @@ static void test_audit_reopen_after_rotate(void) {
     g_free(rotated);
 }
 
+static guint audit_mode(const char *path) {
+    GStatBuf st;
+    g_assert_cmpint(g_stat(path, &st), ==, 0);
+    return st.st_mode & 0777;
+}
+
+static void test_audit_log_mode_on_reopen(void) {
+    ensure_init();
+    const char *audit_path = pcv_test_audit_log_path();
+    g_assert_true(g_str_has_prefix(audit_path, pcv_test_host_root_dir()));
+    gchar *aside = g_strdup_printf("%s.mode", audit_path);
+    const mode_t masks[] = { 0000, 0022, 0077 };
+    for (guint i = 0; i < G_N_ELEMENTS(masks); i++) {
+        g_assert_cmpint(g_rename(audit_path, aside), ==, 0);
+        mode_t previous = umask(masks[i]);
+        g_assert_true(pcv_log_reopen_audit());
+        umask(previous);
+        g_assert_cmpuint(audit_mode(audit_path), ==, 0640);
+        g_unlink(aside);
+    }
+    const mode_t existing[] = { 0666, 0604, 0600 };
+    for (guint i = 0; i < G_N_ELEMENTS(existing); i++) {
+        g_assert_cmpint(g_chmod(audit_path, existing[i]), ==, 0);
+        g_assert_true(pcv_log_reopen_audit());
+        g_assert_cmpuint(audit_mode(audit_path), ==, 0640);
+    }
+
+    g_assert_cmpint(g_rename(audit_path, aside), ==, 0);
+    g_assert_cmpint(mkfifo(audit_path, 0600), ==, 0);
+    g_assert_cmpint(g_chmod(audit_path, 0622), ==, 0);
+    int reader = open(audit_path, O_RDONLY | O_NONBLOCK | O_CLOEXEC);
+    g_assert_cmpint(reader, >=, 0);
+    g_assert_true(pcv_log_reopen_audit());
+    g_assert_cmpuint(audit_mode(audit_path), ==, 0622);
+    g_unlink(audit_path);
+    g_assert_cmpint(g_rename(aside, audit_path), ==, 0);
+    g_assert_true(pcv_log_reopen_audit());
+    close(reader);
+    g_free(aside);
+}
+
+static void test_audit_log_mode_on_first_open(void) {
+    if (g_test_subprocess()) {
+        const char *audit_path = pcv_test_audit_log_path();
+        g_assert_true(g_str_has_prefix(audit_path, pcv_test_host_root_dir()));
+        g_unlink(audit_path);
+        umask(0000);
+        ensure_init();
+        PCV_LOG_AUDIT("test", "mode.first", "audit", "first open");
+        g_assert_cmpuint(audit_mode(audit_path), ==, 0640);
+        return;
+    }
+    g_test_trap_subprocess(NULL, 0, G_TEST_SUBPROCESS_DEFAULT);
+    g_test_trap_assert_passed();
+}
+
 static void test_level_filtering(void) {
     ensure_init();
     pcv_log_set_global_level(PCV_LOG_LEVEL_WARN);
@@ -271,6 +330,8 @@ void test_log_register(void) {
     g_test_add_func("/log/log_macros_no_crash", test_log_macros_no_crash);
     g_test_add_func("/log/audit_macro", test_audit_macro);
     g_test_add_func("/log/audit_reopen_after_rotate", test_audit_reopen_after_rotate);
+    g_test_add_func("/log/audit_mode/reopen", test_audit_log_mode_on_reopen);
+    g_test_add_func("/log/audit_mode/first_open", test_audit_log_mode_on_first_open);
     g_test_add_func("/log/level_filtering", test_level_filtering);
     g_test_add_func("/log/module_level_load_no_config", test_module_level_load_no_config);
     g_test_add_func("/log/trace_context_format_roundtrip", test_trace_context_format_roundtrip);

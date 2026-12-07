@@ -2617,6 +2617,13 @@ svg path { transition: stroke .3s ease, fill .3s ease; }
   --fg2: #94a0b4;
 }
                                
+[data-theme="supanova-mockup"] .load-error-state {
+  --fg2: #94a0b4;
+}
+[data-theme|="supanova"] .load-error-state h3.color-red {
+  color: var(--red);
+}
+
 [data-theme|="supanova"] .toolbar h1 span,
 [data-theme|="supanova"] .login-title,
 [data-theme|="supanova"] .stat-lg {
@@ -3774,6 +3781,9 @@ body.mshell #ev-side { display: none !important; }
 .m-hint { font-size: 11px; color: var(--fg2); padding: 0 12px 8px; }
 .m-quick { display: flex; gap: 8px; }
 .m-quick .btn { flex: 1; min-height: 44px; }
+.m-account { flex-wrap: wrap; }
+.m-account .m-actions { margin-left: auto; }
+.m-account .m-actions .btn { min-height: 44px; }
 
                                                     
 .push-toggle { display: flex; flex-direction: column; gap: 6px; align-items: flex-start; }

@@ -14,6 +14,7 @@
 #include "modules/virt/virt_conn_pool.h"
 #include "utils/pcv_config.h"
 #include "modules/network/pcv_qos.h"
+#include "modules/network/pcv_qos_tenant_sweep.h"
 #include "modules/network/tenant_overlay.h"
 #include "modules/network/vm_iface.h"
 #include "modules/network/dpdk_manager.h"
@@ -930,6 +931,7 @@ _qos_derive_tenant_iface(virDomainPtr dom, const gchar *vm_name,
                                                                    
                                  
     GPtrArray *ifaces = pcv_vm_iface_list(vm_name);
+    pcv_qos_vm_ifaces_note(vm_name, ifaces);
     gchar *vnet = (ifaces->len > 0) ? g_strdup(g_ptr_array_index(ifaces, 0)) : NULL;
     g_ptr_array_unref(ifaces);
     if (!vnet)

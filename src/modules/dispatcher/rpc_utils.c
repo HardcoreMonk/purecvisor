@@ -129,6 +129,25 @@ pcv_rpc_params_get_string(JsonObject *params, const gchar *key)
     return json_node_get_string(node);
 }
 
+gboolean
+pcv_rpc_params_get_opt_string(JsonObject *params, const gchar *key,
+                              const gchar *default_value, const gchar **out)
+{
+    if (!out)
+        return FALSE;
+    JsonNode *node = (params && key) ? json_object_get_member(params, key) : NULL;
+    if (!node || JSON_NODE_HOLDS_NULL(node)) {
+        *out = default_value;
+        return TRUE;
+    }
+    if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_STRING) {
+        *out = NULL;
+        return FALSE;
+    }
+    *out = json_node_get_string(node);
+    return TRUE;
+}
+
                                                                                             
                                                                   
 gboolean

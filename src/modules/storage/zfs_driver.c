@@ -108,6 +108,7 @@
 #include <json-glib/json-glib.h>
 #include <time.h>
 #include "../../utils/pcv_spawn.h"
+#include "../../utils/pcv_zfs_exec.h"
 #include "../../utils/pcv_config.h"
 #include "../../utils/pcv_log.h"                                  
 #include "../audit/pcv_audit.h"                            
@@ -285,187 +286,6 @@ static gboolean on_zfs_timeout(gpointer user_data) {
                                                               
                                                                      
    
-static void on_zfs_command_ready(GObject *source_object, GAsyncResult *res, gpointer user_data) {
-    GSubprocess *proc = G_SUBPROCESS(source_object);
-    GTask *task = G_TASK(user_data);
-    ZfsOpCtx *ctx = g_task_get_task_data(task);
-    GError *error = NULL;
-
-    gchar *stdout_buf = NULL;
-    gchar *stderr_buf = NULL;
-
-                                                               
-    g_subprocess_communicate_utf8_finish(proc, res, &stdout_buf, &stderr_buf, &error);
-
-                                                    
-                                                          
-    if (ctx->timeout_id > 0) {
-        g_source_remove(ctx->timeout_id);
-        ctx->timeout_id = 0;
-    }
-
-                                                       
-    if (error != NULL) {
-                                                 
-        g_task_return_error(task, error);                           
-    } else if (!g_subprocess_get_successful(proc)) {
-                                                             
-                                                        
-        gchar *clean_err = stderr_buf ? g_strstrip(g_strdup(stderr_buf)) : g_strdup("Unknown ZFS failure");
-        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "ZFS Error: %s", clean_err);
-        g_free(clean_err);
-    } else {
-        g_task_return_boolean(task, TRUE);             
-    }
-
-    g_free(stdout_buf);
-    g_free(stderr_buf);
-    g_object_unref(task);                                   
-}
-
-                                                                            
-                                              
-                                                                               
-   
-                                                                          
-  
-                                                       
-                                                         
-  
-                                                                                   
-                                                                      
-                                                    
-                                               
-                                                             
-                                             
-   
-static void
-_zfs_async_command(const gchar * const *argv,
-                   GCancellable        *cancellable,
-                   GAsyncReadyCallback  callback,
-                   gpointer             user_data)
-{
-    GTask *task = pcv_drain_task_new(NULL, cancellable, callback, user_data);
-    ZfsOpCtx *ctx = g_new0(ZfsOpCtx, 1);
-                                                                    
-    ctx->cancellable = cancellable ? g_object_ref(cancellable) : g_cancellable_new();
-    g_task_set_task_data(task, ctx, zfs_op_ctx_free);                           
-
-    GError *error = NULL;
-                                                
-    GSubprocess *proc = pcv_spawn_newv(argv, G_SUBPROCESS_FLAGS_STDERR_PIPE, &error);
-
-                                                               
-    if (!proc || error) {
-        if (!error)
-            g_set_error(&error, G_IO_ERROR, G_IO_ERROR_FAILED, "Failed to spawn ZFS process");
-        g_task_return_error(task, error);
-        g_object_unref(task);
-        return;
-    }
-
-                                            
-    ctx->timeout_id = g_timeout_add_seconds(30, on_zfs_timeout, task);
-    g_subprocess_communicate_utf8_async(proc, NULL, ctx->cancellable, on_zfs_command_ready, task);
-    g_object_unref(proc);                                                      
-}
-
-                                                                            
-                              
-                                             
-                                                                               
-
-   
-                                        
-                                        
-  
-                                                          
-  
-                                             
-                                                             
-                                                  
-                                                     
-                                                  
-                                     
-   
-void purecvisor_zfs_snapshot_create_async(const gchar *pool_name, const gchar *vm_name, const gchar *snap_name, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
-{
-                                                  
-    gchar *target = g_strdup_printf("%s/vms/%s@%s", pool_name, vm_name, snap_name);
-    const gchar *argv[] = {"zfs", "snapshot", target, NULL};
-    _zfs_async_command((const gchar * const *)argv, cancellable, callback, user_data);
-    g_free(target);                                              
-}
-
-   
-                                         
-                            
-  
-                                              
-  
-                                    
-                                
-                                              
-   
-gboolean purecvisor_zfs_snapshot_create_finish(GAsyncResult *res, GError **error) {
-    return g_task_propagate_boolean(G_TASK(res), error);
-}
-
-                                                                            
-                                
-                                                
-                                           
-                                         
-                                                                               
-
-   
-                                          
-                                                 
-  
-                                                           
-                                                      
-  
-                              
-                           
-                                  
-                                        
-                           
-                                
-   
-void purecvisor_zfs_snapshot_rollback_async(const gchar *pool_name, const gchar *vm_name, const gchar *snap_name, GCancellable *cancellable, GAsyncReadyCallback callback, gpointer user_data)
-{
-    gchar *target = g_strdup_printf("%s/vms/%s@%s", pool_name, vm_name, snap_name);
-                                                    
-    const gchar *argv[] = {"zfs", "rollback", "-r", target, NULL};
-    _zfs_async_command((const gchar * const *)argv, cancellable, callback, user_data);
-    g_free(target);
-}
-
-                                                          
-gboolean purecvisor_zfs_snapshot_rollback_finish(GAsyncResult *res, GError **error) {
-    return g_task_propagate_boolean(G_TASK(res), error);
-}
-
-                                                                            
-                                
-                                                         
-                                   
-                                               
-                                  
-                                                                               
-
-   
-                     
-                             
-                                            
-  
-                                                           
-                            
-  
-                                                                 
-  
-                                    
-                              
                               
    
 static void on_zfs_list_ready(GObject *source_object, GAsyncResult *res, gpointer user_data) {
@@ -609,7 +429,6 @@ gboolean purecvisor_zfs_create_pool(const gchar *name, const gchar *vdev_type,
     GPtrArray *argv = g_ptr_array_new();
     g_ptr_array_add(argv, (gchar *)"zpool");
     g_ptr_array_add(argv, (gchar *)"create");
-    g_ptr_array_add(argv, (gchar *)"-f");
     g_ptr_array_add(argv, (gchar *)"-o");
     g_ptr_array_add(argv, (gchar *)"ashift=12");
     g_ptr_array_add(argv, (gchar *)"-O");
@@ -655,7 +474,7 @@ gboolean purecvisor_zfs_create_pool(const gchar *name, const gchar *vdev_type,
    
 gboolean purecvisor_zfs_destroy_pool(const gchar *name, GError **error)
 {
-    const gchar *argv[] = {"zpool", "destroy", "-f", name, NULL};
+    const gchar *argv[] = {"zpool", "destroy", name, NULL};
     gchar *std_err = NULL;
 
     gboolean ok = pcv_spawn_sync(argv, NULL, &std_err, error);
@@ -718,10 +537,9 @@ gboolean purecvisor_zfs_clone_volume(const gchar *pool_name, const gchar *source
     gchar *snap_path  = g_strdup_printf("%s/%s@%s", pool_name, source_vm, snap_name);
     gchar *clone_path = g_strdup_printf("%s/%s", pool_name, clone_vm);
 
-    const gchar *argv[] = {"zfs", "clone", snap_path, clone_path, NULL};
     gchar *stderr_buf = NULL;
 
-    gboolean ok = pcv_spawn_sync(argv, NULL, &stderr_buf, error);
+    gboolean ok = pcv_zfs_clone_locked(snap_path, clone_path, &stderr_buf, error);
     if (!ok && error && !*error) {
         gchar *clean_err = stderr_buf ? g_strstrip(g_strdup(stderr_buf)) : g_strdup("Unknown ZFS clone error");
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "ZFS Clone Error: %s", clean_err);
@@ -1577,34 +1395,6 @@ purecvisor_zfs_pool_health_detail(const gchar *pool_name)
                                                        
                                                                       
    
-gboolean
-purecvisor_zfs_promote(const gchar *clone_name)
-{
-    if (!clone_name || !*clone_name) return FALSE;
-    const gchar *argv[] = {"zfs", "promote", clone_name, NULL};
-    gchar *std_err = NULL;
-    GError *err = NULL;
-    gboolean ok = pcv_spawn_sync(argv, NULL, &std_err, &err);
-    if (!ok) {
-        g_warning("[ZFS] zfs promote '%s' failed: %s", clone_name,
-                  err ? err->message : (std_err ? std_err : "unknown"));
-        if (err) g_error_free(err);
-    } else {
-        g_message("[ZFS] Promoted clone '%s' to independent dataset", clone_name);
-    }
-    g_free(std_err);
-    return ok;
-}
-
-                                                                            
-                                                
-  
-                                             
-                                                          
-                                                                               
-
-   
-                                       
                                             
   
                                                          

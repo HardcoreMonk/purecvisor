@@ -183,7 +183,7 @@ void handle_jobs_cancel(JsonObject *params, const gchar *rpc_id,
     gboolean ok = pcv_job_cancel(job_id);
     if (!ok) {
         gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_ZFS_OPERATION,
-            "Cannot cancel: job not found or already finished");
+            "Cannot cancel: job not found, already finished, or its worker cannot be stopped");
         pure_uds_server_send_response(server, connection, e); g_free(e);
         return;
     }

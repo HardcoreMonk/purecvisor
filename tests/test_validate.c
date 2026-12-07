@@ -93,6 +93,9 @@ static void test_new_vm_name_rejects_uuid_forms(void) {
     g_assert_false(pcv_validate_new_vm_name("8c1f5a3e2b4d4e6f9a0b1c2d3e4f5a6b"));
     g_assert_false(pcv_validate_new_vm_name("bad name!"));
     g_assert_false(pcv_validate_new_vm_name(NULL));
+    g_assert_false(pcv_validate_new_vm_name("-web"));
+    g_assert_false(pcv_validate_new_vm_name("--all"));
+    g_assert_true(pcv_validate_vm_name("--all"));
     g_assert_true(pcv_validate_new_vm_name("web-01"));
     g_assert_true(pcv_validate_new_vm_name("8c1f5a3e2b4d4e6f9a0b1c2d3e4f5a6b-a"));
 
@@ -361,6 +364,7 @@ static void test_exec_cmd_invalid(void) {
 static void test_iface_name_valid(void) {
     g_assert_true(pcv_validate_iface_name("eth0"));
     g_assert_true(pcv_validate_iface_name("eth0.100"));                   
+    g_assert_true(pcv_validate_iface_name("..."));
     g_assert_true(pcv_validate_iface_name("br-lan"));
     g_assert_true(pcv_validate_iface_name("en_p0"));
     g_assert_true(pcv_validate_iface_name("a"));                     
@@ -376,6 +380,8 @@ static void test_iface_name_invalid(void) {
     g_assert_false(pcv_validate_iface_name("-x"));                                        
     g_assert_false(pcv_validate_iface_name("eth0;rm"));                
     g_assert_false(pcv_validate_iface_name("eth 0"));              
+    g_assert_false(pcv_validate_iface_name("."));
+    g_assert_false(pcv_validate_iface_name(".."));
                                      
     gchar *over = g_strnfill(PCV_MAX_IFACE_NAME + 1, 'a');
     g_assert_false(pcv_validate_iface_name(over));

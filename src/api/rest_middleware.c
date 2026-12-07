@@ -55,6 +55,7 @@
    
 
 #include "rest_middleware.h"
+#include "rest_response.h"
 #include <libsoup/soup.h>
 #include <json-glib/json-glib.h>
 #include <glib.h>
@@ -279,7 +280,7 @@ void pcv_rest_error(SoupServerMessage *msg, guint status,
     SoupMessageHeaders *hdrs = soup_server_message_get_response_headers(msg);
     soup_message_headers_replace(hdrs, "Content-Type",
                                   "application/json; charset=utf-8");
-    soup_message_headers_replace(hdrs, "X-Content-Type-Options", "nosniff");
+    pcv_rest_add_security_headers(msg);
     soup_message_headers_replace(hdrs, "Cache-Control", "no-store");
     gsize body_len = strlen(body);
     soup_server_message_set_response(msg, "application/json",

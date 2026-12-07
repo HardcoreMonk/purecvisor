@@ -75,7 +75,7 @@ echo "$STAGED" | grep -qE '^(src/api/dispatcher[^/]*\.c|src/modules/dispatcher/.
 HAS_SYMBOL_CHANGES=false
 echo "$STAGED" | grep -qE '\.(c|h)$|^scripts/(check_dead_exports\.py|dead_exports_baseline\.txt)$' && HAS_SYMBOL_CHANGES=true
 HAS_INGRESS_CHANGES=false
-echo "$STAGED" | grep -qE '^(src/api/(ws|uds|grpc)_server\.c|src/api/rest_(server|policy|response|request|async|transport|request_auth|internal|prelude|public|public_render|auth_endpoints|map_compute|map_observe|map_platform)\.(c|h)|src/api/dispatcher[^/]*\.c|src/modules/dispatcher/.*|src/modules/dispatcher/rpc_utils\.(c|h)|scripts/check_json_ingress\.py|scripts/check_mainloop_guest_agent\.py|scripts/tests/test_json_ingress\.py|contracts/json_ingress_trusted\.json)$' && HAS_INGRESS_CHANGES=true
+echo "$STAGED" | grep -qE '^(src/api/(ws|uds|grpc)_server\.c|src/api/rest_(server|policy|response|request|async|transport|request_auth|internal|prelude|public|public_render|auth_endpoints|map_compute|map_observe|map_platform)\.(c|h)|src/api/dispatcher[^/]*\.c|src/modules/dispatcher/.*|src/modules/dispatcher/rpc_utils\.(c|h)|src/modules/network/(network_manager|security_group)\.c|scripts/check_json_ingress\.py|scripts/json_ingress_baseline\.txt|scripts/check_rpc_string_getter\.py|scripts/rpc_string_getter_baseline\.txt)$' && HAS_INGRESS_CHANGES=true
 HAS_SAFETY_CHANGES=false
 echo "$STAGED" | grep -qE '\.c$|^(scripts/check_safety_controls\.py|contracts/safety_controls(\.json|_baseline\.txt))$' && HAS_SAFETY_CHANGES=true
 HAS_ERROR_CODE_CHANGES=false
@@ -475,6 +475,37 @@ fi
                                                                          
                                             
                                                                    
+HAS_SURFACE_CHANGES=false
+echo "$STAGED" | grep -qE '^(src/.*\.(c|h)|packaging/.*|scripts/surface_baseline\.txt|scripts/check_surface_ratchet\.py|scripts/tests/test_(surface_ratchet|lsm_known_tools_contract)\.py|scripts/(rpc_extract|check_help_counts|check_rbac_policies)\.py|scripts/split/.*|docs/adr/.*\.md)$' && HAS_SURFACE_CHANGES=true
+if $HAS_SURFACE_CHANGES; then
+    SFR_TOP="$(git rev-parse --show-toplevel)"
+    SCRIPT_DIR="$SFR_TOP/scripts"
+    if [ -f "$SCRIPT_DIR/check_surface_ratchet.py" ]; then
+        GATE=$((GATE+1))
+        echo -e "${CYAN}[$GATE] 표면 래칫 (새 표면은 사용자 승인)${NC}"
+        SFR_OUT=$(python3 "$SCRIPT_DIR/check_surface_ratchet.py" 2>&1)
+        SFR_RC=$?
+        if [ $SFR_RC -ne 0 ]; then
+            fail "표면 래칫 위반 (기준선에 없는 새 표면 — 사용자 승인 필요)"
+            echo "$SFR_OUT" | tail -20
+        else
+            pass "$(echo "$SFR_OUT" | tail -1)"
+        fi
+        SFR_NEW_INITIAL=$(git diff --cached -U0 -- scripts/surface_baseline.txt 2>/dev/null | grep -cP '^\+[^+].*\tinitial:' || true)
+        if [ "${SFR_NEW_INITIAL:-0}" -gt 0 ] && ! echo "$STAGED" | grep -qE '^scripts/check_surface_ratchet\.py$'; then
+            fail "표면 기준선에 처음 항목(initial) 줄 ${SFR_NEW_INITIAL}개를 더할 수 없다 — 새 표면은 근거(C10-n …) 줄로 더한다"
+        fi
+    elif grep -q '^## 안정화 방침 (' "$SFR_TOP/AGENTS.md" 2>/dev/null; then
+        GATE=$((GATE+1))
+        echo -e "${CYAN}[$GATE] 표면 래칫 (새 표면은 사용자 승인)${NC}"
+        fail "표면 래칫 스크립트가 없다 — 안정화 방침이 적용 중인 트리에서는 지울 수 없다"
+    else
+        skip "[$((GATE+1))] 표면 래칫 없음(방침 이전 브랜치·공개 트리) — 생략"
+    fi
+else
+    skip "[$((GATE+1))] 표면 입력 변경 없음 — 표면 래칫 생략"
+fi
+
 HAS_TEST_LINK_CHANGES=false
 echo "$STAGED" | grep -qE '^(src/.*\.(c|h)|tests/.*\.(c|h)|Makefile)$' && HAS_TEST_LINK_CHANGES=true
 if $HAS_TEST_LINK_CHANGES; then
@@ -605,6 +636,14 @@ if $HAS_INGRESS_CHANGES; then
         echo "$JI_OUT" | tail -10
     else
         pass "$(echo "$JI_OUT" | grep -E '^\[' | tail -1)"
+    fi
+
+    RSG_OUT=$(python3 "$SCRIPT_DIR/check_rpc_string_getter.py" 2>&1)
+    if [ $? -ne 0 ] || echo "$RSG_OUT" | grep -q '^WARN'; then
+        fail "요청 매개변수 raw 문자열 getter 게이트 (늘었으면 pcv_rpc_params_get_string/_opt_string, 줄었으면 --tighten)"
+        echo "$RSG_OUT" | tail -10
+    else
+        pass "$(echo "$RSG_OUT" | grep -E '^\[' | tail -1)"
     fi
 else
     skip "[$((GATE+1))] 데몬 경계 파일 변경 없음 — JSON 파싱 초크포인트 검증 생략"
@@ -1298,6 +1337,22 @@ if $HAS_C_CHANGES; then
 fi
 
                                                      
+DMD_SCRIPT="$(git rev-parse --show-toplevel)/scripts/check_design_md.py"
+if [ -f "$DMD_SCRIPT" ]; then
+    GATE=$((GATE+1))
+    echo -e "${CYAN}[$GATE] 가이드·DESIGN 정본 대조${NC}"
+    DMD_OUT=$(python3 "$DMD_SCRIPT" 2>&1)
+    DMD_RC=$?
+    if [ $DMD_RC -ne 0 ]; then
+        fail "가이드·DESIGN 정본 대조 실패 (check_design_md — 가이드 통계나 시각 정본이 실제 트리와 어긋난다)"
+        echo "$DMD_OUT" | tail -15
+    else
+        pass "$(echo "$DMD_OUT" | tail -1)"
+    fi
+else
+    skip "[$((GATE+1))] check_design_md 없음 — 가이드·DESIGN 정본 대조 생략"
+fi
+
 if $HAS_C_CHANGES; then
     GATE=$((GATE+1))
     echo -e "${CYAN}[$GATE] 신규 부채 마커 검사${NC}"
@@ -1430,7 +1485,150 @@ $(cat -- "$PCV_SAN_TREE/sanitize_report.txt" 2>/dev/null || true)"
         pass "ASan/UBSan 통과"
     fi
                                 
-    make clean >/dev/null 2>&1 && make single >/dev/null 2>&1
+    if [ -n "$PCV_SAN_TREE" ]; then
+        rm -rf -- "$PCV_SAN_TREE" 2>/dev/null || warn "ASan 사본 일부를 지우지 못함: $PCV_SAN_TREE"
+    fi
+fi
+
+PCV_PYTEST_EXCLUSIVE=(
+    scripts/tests/test_fe_rpc_params_acceptance.py
+    scripts/tests/test_gate_acceptance.py
+    scripts/tests/test_orphan_gate.py
+    scripts/tests/test_rerror_guard_acceptance.py
+    scripts/tests/test_rpc_consumers_acceptance.py
+    scripts/tests/test_safety_controls_acceptance.py
+)
+
+PCV_PYTEST_LAUNCH='import signal, sys; signal.signal(signal.SIGTERM, signal.default_int_handler); import pytest; sys.exit(pytest.console_main())'
+
+pcv_pytest_start() {
+
+    local i="$1"
+    local -a PYT_FILES
+    mapfile -t PYT_FILES <"$PCV_BG_DIR/pytest_$i.files"
+    mkdir -p -- "$PCV_BG_DIR/pytest_$i.tmp"
+    pcv_bg_start "pytest_$i" env TMPDIR="$PCV_BG_DIR/pytest_$i.tmp" \
+        timeout 900 python3 -c "$PCV_PYTEST_LAUNCH" -q -p no:cacheprovider --rootdir=. -o junit_family=xunit1 --junitxml="$PCV_BG_DIR/pytest_$i.xml" "${PYT_FILES[@]}"
+}
+
+pcv_pytest_finish() {
+
+    local i="$1" rc
+    pcv_bg_collect "pytest_$i"
+    rc=$PCV_BG_RC
+    printf '%s\n' "$PCV_BG_OUT" >"$PCV_BG_DIR/pytest_$i.out"
+    if [ "$rc" -eq 0 ]; then
+        summary_logs+=("$PCV_BG_DIR/pytest_$i.out")
+    elif [ "$rc" -eq 5 ]; then
+        :
+    else
+        bad+=("$i:$rc")
+    fi
+}
+
+pcv_pytest_sharded() {
+
+    local jobs="$1" durations="$2" collect collect_rc collected planned i idx path rc summary_logs=() bad=() started=()
+    local ignore_args=()
+    [ -n "${3:-}" ] && ignore_args=("--ignore=$3")
+    if [ ! -f "$PCV_TOP/scripts/pytest_shards.py" ]; then
+
+        warn "pytest 샤드 도우미 없음(scripts/pytest_shards.py — 2026-10-17 이전 브랜치) — 예전처럼 직렬로 돈다"
+        collect=$(python3 -m pytest -q scripts/tests tests "${ignore_args[@]}" 2>&1)
+        rc=$?
+        if [ "$rc" -ne 0 ]; then
+            fail "Python 시험 실패 (직렬 python3 -m pytest -q scripts/tests tests)"
+            echo "$collect" | tail -15
+        else
+            pass "$(echo "$collect" | tail -1)"
+        fi
+        return
+    fi
+    if [ -z "$PCV_BG_DIR" ]; then
+        PCV_BG_DIR=$(mktemp -d "${TMPDIR:-/tmp}/pcv-precommit-bg.XXXXXX") || PCV_BG_DIR=""
+    fi
+    if [ -z "$PCV_BG_DIR" ]; then
+        fail "Python 시험 샤드 디렉터리를 만들지 못했다 (mktemp -d)"
+        return
+    fi
+    collect=$(python3 -m pytest --collect-only -qq -p no:cacheprovider scripts/tests tests "${ignore_args[@]}" 2>&1)
+    collect_rc=$?
+    if [ "$collect_rc" -ne 0 ]; then
+        fail "Python 시험 수집 실패 (python3 -m pytest --collect-only scripts/tests tests, 종료 코드 $collect_rc)"
+        echo "$collect" | tail -15
+        return
+    fi
+    rm -f -- "$PCV_BG_DIR"/pytest_*.files
+    while IFS=$'\t' read -r idx path; do
+        printf '%s\n' "$path" >>"$PCV_BG_DIR/pytest_$idx.files"
+    done < <(printf '%s\n' "$collect" | python3 "$PCV_TOP/scripts/pytest_shards.py" plan --jobs "$jobs" \
+        --durations "$durations" --exclusive "${PCV_PYTEST_EXCLUSIVE[@]}")
+
+    collected=$(printf '%s\n' "$collect" | grep -cE '^[^[:space:]]+\.py: [0-9]+$')
+    planned=$(cat -- "$PCV_BG_DIR"/pytest_*.files 2>/dev/null | wc -l)
+    if [ "$collected" -eq 0 ] || [ "$planned" -ne "$collected" ]; then
+        fail "Python 시험 샤드 계획 실패 — 수집 파일 ${collected}개 중 ${planned}개만 샤드에 나눴다"
+        return
+    fi
+
+    for ((i = 1; i <= jobs; i++)); do
+        [ -s "$PCV_BG_DIR/pytest_$i.files" ] || continue
+        pcv_pytest_start "$i"
+        started+=("$i")
+    done
+    for i in "${started[@]}"; do
+        pcv_pytest_finish "$i"
+    done
+    if [ -s "$PCV_BG_DIR/pytest_0.files" ]; then
+        pcv_pytest_start 0
+        started+=(0)
+        pcv_pytest_finish 0
+    fi
+    if [ -n "$durations" ]; then
+        python3 "$PCV_TOP/scripts/pytest_shards.py" record --durations "$durations" "$PCV_BG_DIR"/pytest_*.xml 2>/dev/null ||
+            warn "pytest 샤드 시간 기록을 갱신하지 못했다 — 다음 분배는 예전 기록·파일 크기로 한다"
+    fi
+    if [ "${#bad[@]}" -gt 0 ]; then
+        fail "Python 시험 실패 — 샤드 ${#bad[@]}/${#started[@]}개 (python3 -m pytest -q <샤드 파일…>)"
+        for i in "${bad[@]}"; do
+            idx="${i%%:*}"
+            rc="${i#*:}"
+            echo "  샤드 $idx (종료 코드 $rc$([ "$rc" -eq 124 ] && echo ', 900초 시간 초과')): $(tr '\n' ' ' <"$PCV_BG_DIR/pytest_$idx.files")"
+            grep -E '^(FAILED|ERROR) ' "$PCV_BG_DIR/pytest_$idx.out" | head -20
+            grep -vE '^(FAILED|ERROR) ' "$PCV_BG_DIR/pytest_$idx.out" | tail -12
+        done
+    else
+        pass "pytest ${#started[@]}샤드: $(python3 "$PCV_TOP/scripts/pytest_shards.py" summary "${summary_logs[@]}")"
+    fi
+}
+
+HAS_PYTEST_CHANGES=false
+echo "$STAGED" | grep -qE '^(scripts/[^/]+\.py|scripts/tests/|scripts/split/|tests/[^/]+\.py|tests/integration/[^/]+\.py)' && HAS_PYTEST_CHANGES=true
+
+HAS_PYTEST_SRC_CHANGES=false
+echo "$STAGED" | grep -qE '^(src/|include/|packaging/|contracts/|systemd/|ui/|scripts/|tests/|site/|ops/|Makefile$|package(-lock)?\.json$)' && HAS_PYTEST_SRC_CHANGES=true
+grep -q '^## 안정화 방침 (' "$PCV_TOP/AGENTS.md" 2>/dev/null || HAS_PYTEST_SRC_CHANGES=false
+PYT_IGNORE=""
+if ! $HAS_PYTEST_CHANGES; then
+    PYT_IGNORE="scripts/tests/test_dead_exports_acceptance.py"
+fi
+if $HAS_PYTEST_CHANGES || $HAS_PYTEST_SRC_CHANGES; then
+    GATE=$((GATE+1))
+    PYT_JOBS=$(( $(nproc 2>/dev/null || echo 4) / 4 ))
+    (( PYT_JOBS > 4 )) && PYT_JOBS=4
+    (( PYT_JOBS < 1 )) && PYT_JOBS=1
+    echo -e "${CYAN}[$GATE] Python 시험 (pytest scripts/tests tests, 파일 단위 최대 ${PYT_JOBS}샤드 동시)${NC}"
+    if ! python3 -m pytest --version >/dev/null 2>&1; then
+        skip "pytest 미설치 — Python 시험 생략"
+    else
+
+        PYT_DURATIONS=""
+        PYT_GIT_COMMON=$(git rev-parse --git-common-dir 2>/dev/null) && [ -n "$PYT_GIT_COMMON" ] &&
+            PYT_DURATIONS="$PYT_GIT_COMMON/pcv-pytest-durations.tsv"
+        pcv_pytest_sharded "$PYT_JOBS" "$PYT_DURATIONS" "$PYT_IGNORE"
+    fi
+else
+    skip "[$((GATE+1))] 스크립트·Python 시험·제품 소스 변경 없음 — pytest 생략"
 fi
 
                                                         

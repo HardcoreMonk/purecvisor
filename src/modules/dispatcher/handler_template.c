@@ -68,6 +68,7 @@
 #include "../../api/uds_server.h"
 #include "../../utils/pcv_validate.h"
 #include "../../modules/resource/resource_gate.h"                              
+#include "../../modules/auth/pcv_rbac.h"
 
 #include <glib.h>
 #include <json-glib/json-glib.h>
@@ -492,17 +493,37 @@ handle_template_delete(JsonObject *params, const gchar *rpc_id,
 
                                                                       
                                                  
+static gboolean
+_history_entry_visible(const PcvResCaller *caller, const gchar *file)
+{
+    if (caller->role >= PCV_ROLE_ADMIN)
+        return TRUE;
+    g_autofree gchar *stem = g_strndup(file, strlen(file) - strlen(".json"));
+    if (!pcv_validate_vm_name(stem))
+        return FALSE;
+    PcvVmTemplate *t = pcv_vm_template_get(stem);
+    if (!t)
+        return FALSE;
+    JsonObject *view = pcv_res_template_view(caller, _tmpl_to_json_obj(t));
+    pcv_vm_template_free(t);
+    if (!view)
+        return FALSE;
+    json_object_unref(view);
+    return TRUE;
+}
+
 void handle_template_history(JsonObject *params, const gchar *rpc_id,
                                       UdsServer *server, GSocketConnection *connection)
 {
-    (void)params;
+    PcvResCaller caller = { 0 };
+    pcv_res_caller_init(&caller, params, connection);
     const gchar *template_dir = "/etc/purecvisor/templates";
     JsonArray *arr = json_array_new();
     GDir *dir = g_dir_open(template_dir, 0, NULL);
     if (dir) {
         const gchar *name;
         while ((name = g_dir_read_name(dir))) {
-            if (g_str_has_suffix(name, ".json")) {
+            if (g_str_has_suffix(name, ".json") && _history_entry_visible(&caller, name)) {
                 JsonObject *entry = json_object_new();
                 json_object_set_string_member(entry, "name", name);
                 gchar *path = g_strdup_printf("%s/%s", template_dir, name);
@@ -517,6 +538,7 @@ void handle_template_history(JsonObject *params, const gchar *rpc_id,
         }
         g_dir_close(dir);
     }
+    pcv_res_caller_clear(&caller);
     JsonNode *node = json_node_new(JSON_NODE_ARRAY);
     json_node_take_array(node, arr);
     gchar *resp = pure_rpc_build_success_response(rpc_id, node);

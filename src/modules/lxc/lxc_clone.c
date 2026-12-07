@@ -644,6 +644,13 @@ _clone_fail(const PcvLxcCloneOps *ops, const gchar *dst, const gchar *stage, GEr
 
                                                                                                        
                                                                            
+static gboolean
+_clone_run_in_lock(const gchar *const *argv, gpointer data, GError **error)
+{
+    const PcvLxcCloneOps *ops = data;
+    return ops->run(argv, NULL, error);
+}
+
 gboolean
 pcv_lxc_clone_run(const gchar *lxc_path, const gchar *zfs_base, const gchar *src, const gchar *dst,
                   const gchar *subject, gboolean src_unpriv, GError **error)
@@ -697,8 +704,7 @@ pcv_lxc_clone_run(const gchar *lxc_path, const gchar *zfs_base, const gchar *src
     }
 
                                                            
-    const gchar *snap_argv[] = { "zfs", "snapshot", src_snap, NULL };
-    if (!ops->run(snap_argv, NULL, &err)) {
+    if (!pcv_zfs_snapshot_locked_via(src_snap, _clone_run_in_lock, (gpointer)ops, &err)) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "clone '%s' failed at snapshot: %s; nothing was created", dst,
                     err ? err->message : "unknown error");
         g_clear_error(&err);

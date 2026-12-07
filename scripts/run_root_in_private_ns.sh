@@ -9,7 +9,26 @@ if [[ "$#" -eq 0 ]]; then
     exit 2
 fi
 
-exec sudo env PCV_NS_COVER="$COVER_PATHS" \
+SUPERVISOR='
+import signal, subprocess, sys
+child = None
+pending = []
+def forward(number, _frame):
+    if child is None:
+        pending.append(number)
+    else:
+        child.send_signal(number)
+for number in (signal.SIGTERM, signal.SIGINT, signal.SIGHUP, signal.SIGQUIT):
+    if signal.getsignal(number) != signal.SIG_IGN:
+        signal.signal(number, forward)
+child = subprocess.Popen(sys.argv[1:], close_fds=False)
+for number in pending:
+    child.send_signal(number)
+code = child.wait()
+sys.exit(128 - code if code < 0 else code)
+'
+
+exec sudo env PCV_NS_COVER="$COVER_PATHS" PCV_NS_SUPERVISOR="$SUPERVISOR" \
     unshare --mount --propagation private -- bash -c '
     set -u
     for p in $PCV_NS_COVER; do
@@ -20,5 +39,6 @@ exec sudo env PCV_NS_COVER="$COVER_PATHS" \
     if [ -d /sys/fs/bpf ]; then
         mount -t bpf bpf /sys/fs/bpf || { echo "[root-ns] bpffs mount failed" >&2; exit 97; }
     fi
-    exec "$@"
+
+    exec /usr/bin/python3 -I -c "$PCV_NS_SUPERVISOR" /usr/bin/prlimit --core=1:1 "$@"
 ' pcv-ns "$@"

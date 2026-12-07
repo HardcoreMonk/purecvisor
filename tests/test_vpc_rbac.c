@@ -316,7 +316,7 @@ test_dispatcher_policy_formerly_unmapped_match_rest(void)
         { "agent.config.get", 0 },        { "alert.action.list", 0 },
         { "alert.config.get", 0 },        { "alert.silence.list", 0 },
         { "audit.search", 2 },            { "backup.history", 1 },
-        { "backup.policy.list", 0 },      { "container.env.list", 0 },
+        { "backup.policy.list", 0 },      { "container.env.list", 2 },
         { "container.health.check", 1 },  { "container.health.get", 0 },
         { "container.list", 0 },          { "container.logs", 1 },
         { "container.memory.stats", 1 },  { "container.metrics", 0 },
@@ -520,6 +520,26 @@ test_rest_never_stricter_than_dispatcher(void)
 }
 
 static void
+test_rest_viewer_never_looser_by_name(void)
+{
+    static const gchar *const suffixes[] = { ".list", ".get", ".metrics", ".info" };
+    const gchar *users[3] = { NULL, NULL, NULL };
+    gchar *dir = rbac_role_fixture("rl", users);
+    g_autoptr(GString) drift = g_string_new(NULL);
+    guint rows = 0;
+    for (const gchar *m; (m = pcv_dispatcher_policy_method_at(rows)) != NULL; rows++) {
+        gboolean by_suffix = FALSE;
+        for (gsize i = 0; i < G_N_ELEMENTS(suffixes); i++)
+            by_suffix |= g_str_has_suffix(m, suffixes[i]);
+        if (!by_suffix && rest_min_role(users, m) == PCV_ROLE_VIEWER && dispatcher_min_role(m) > PCV_ROLE_VIEWER)
+            g_string_append_printf(drift, "%s REST=0 dispatcher=%d; ", m, dispatcher_min_role(m));
+    }
+    g_assert_cmpuint(rows, >, 300);
+    g_assert_cmpstr(drift->str, ==, "");
+    rbac_role_fixture_free(dir, users);
+}
+
+static void
 test_rest_roles_for_eight_methods(void)
 {
     const gchar *users[3] = { NULL, NULL, NULL };
@@ -564,6 +584,8 @@ test_vpc_rbac_register(void)
                     test_shared_ui_reads_rest_and_dispatcher_agree);
     g_test_add_func("/dispatcher/rbac/rest_never_stricter_than_dispatcher",
                     test_rest_never_stricter_than_dispatcher);
+    g_test_add_func("/dispatcher/rbac/rest_viewer_never_looser_by_name",
+                    test_rest_viewer_never_looser_by_name);
     g_test_add_func("/dispatcher/rbac/rest_roles_for_eight_methods",
                     test_rest_roles_for_eight_methods);
 }

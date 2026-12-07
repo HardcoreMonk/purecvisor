@@ -300,6 +300,14 @@ gboolean pcv_vm_start_info_active(int state)
 
                                                                         
                                                                                  
+gchar *pcv_vm_managed_save_refusal(virDomainPtr domain)
+{
+    gint saved = virDomainHasManagedSaveImage(domain, 0);
+    if (saved < 0)
+        return g_strdup_printf("managed save query failed: %s", virGetLastErrorMessage());
+    return saved ? g_strdup("the VM has a managed save image (start the VM once, shut it down, then retry)") : NULL;
+}
+
 guint pcv_vm_start_pin_count(guint requested, guint domain_vcpus)
 {
     if (requested > 0)

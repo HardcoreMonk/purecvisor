@@ -172,6 +172,8 @@
 #endif
 
                                                                     
+#include "cli_flags.h"
+#include "cli_port.h"
 #include "cli_rpc.h"                                                                   
 #include "cli_output.h"                                      
 #include "cli_backup_hostkey.h"                                                    
@@ -5167,8 +5169,13 @@ void cmd_secgroup(int argc, char *argv[]) {
                                                                                
                                                                          
                 json_object_set_string_member(params, "protocol", argv[++i]);
-            else if (g_strcmp0(argv[i], "--port") == 0 && i+1 < argc)
-                json_object_set_int_member(params, "port", atoi(argv[++i]));
+            else if (g_strcmp0(argv[i], "--port") == 0) {
+                if (!cli_secgroup_port_params(params, i+1 < argc ? argv[++i] : NULL)) {
+                    g_printerr("%s[!] --port must be one integer 1-65535 (omit --port for all ports); nothing was sent%s\n",
+                        ce(CYBER_RED), ce(CYBER_RESET));
+                    json_object_unref(params); return;
+                }
+            }
         }
         GError *error = NULL;
         gchar *resp = purectl_send_request("security_group.rule.add", params, &error);
@@ -6682,22 +6689,6 @@ _vpc_options_clear(VpcCliOptions *options)
 }
 
 static gboolean
-_vpc_parse_bounded_int(const gchar *text, gint64 minimum, gint64 maximum,
-                       gint64 *value_out)
-{
-    if (!text || !*text || !value_out)
-        return FALSE;
-    errno = 0;
-    gchar *tail = NULL;
-    gint64 value = g_ascii_strtoll(text, &tail, 10);
-    if (errno == ERANGE || tail == text || !tail || *tail != '\0' ||
-        value < minimum || value > maximum)
-        return FALSE;
-    *value_out = value;
-    return TRUE;
-}
-
-static gboolean
 _vpc_parse_options(int argc, char *argv[], int start, VpcCliOptions *options)
 {
     for (int i = start; i < argc; i++) {
@@ -6738,22 +6729,22 @@ _vpc_parse_options(int argc, char *argv[], int start, VpcCliOptions *options)
             options->listen_address = value;
             options->seen |= VPC_OPT_LISTEN_ADDRESS;
         } else if (g_strcmp0(option, "--revision") == 0) {
-            if (!_vpc_parse_bounded_int(value, 1, G_MAXINT64, &options->revision))
+            if (!cli_parse_bounded_int(value, 1, G_MAXINT64, &options->revision))
                 return FALSE;
             options->revision_set = TRUE;
             options->seen |= VPC_OPT_REVISION;
         } else if (g_strcmp0(option, "--mtu") == 0) {
-            if (!_vpc_parse_bounded_int(value, 68, 9216, &options->mtu))
+            if (!cli_parse_bounded_int(value, 68, 9216, &options->mtu))
                 return FALSE;
             options->mtu_set = TRUE;
             options->seen |= VPC_OPT_MTU;
         } else if (g_strcmp0(option, "--listen-port") == 0) {
-            if (!_vpc_parse_bounded_int(value, 1, 65535, &options->listen_port))
+            if (!cli_parse_bounded_int(value, 1, 65535, &options->listen_port))
                 return FALSE;
             options->listen_port_set = TRUE;
             options->seen |= VPC_OPT_LISTEN_PORT;
         } else if (g_strcmp0(option, "--target-port") == 0) {
-            if (!_vpc_parse_bounded_int(value, 1, 65535, &options->target_port))
+            if (!cli_parse_bounded_int(value, 1, 65535, &options->target_port))
                 return FALSE;
             options->target_port_set = TRUE;
             options->seen |= VPC_OPT_TARGET_PORT;
@@ -8113,6 +8104,7 @@ static int route_exec(int argc, char **argv) {
             g_strcmp0(argv[1], routes[i].action) == 0) {
                                                                       
             pcv_cli_command_begin();
+            if (!cli_flags_check(argc, argv)) return PCV_CLI_EXIT_USAGE;
             routes[i].handler(argc, argv);
             return pcv_cli_command_status();
         }
@@ -8322,8 +8314,13 @@ static int batch_run(void) {
     int  lineno   = 0;                    
     int  total_rc = 0;                                    
 
-    while (fgets(buf, sizeof(buf), stdin)) {
+    const char *reject = NULL;
+    while (cli_read_line(buf, sizeof(buf), stdin, &reject)) {
         lineno++;
+        if (reject) {
+            g_printerr("%s[ERR line %d]%s line %s; not run\n", ce(CYBER_RED), lineno, ce(CYBER_RESET), reject);
+            total_rc = PCV_CLI_EXIT_USAGE; continue;
+        }
         buf[strcspn(buf, "\r\n")] = '\0';              
         g_strstrip(buf);
         if (!*buf || buf[0] == '#') continue;                    

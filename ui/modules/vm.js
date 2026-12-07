@@ -232,7 +232,7 @@ function getFiltered() {
   l.sort((a, b) => {
     let va, vb;
     if (sortField === 'mem' && memOk(a) !== memOk(b)) return memOk(a) ? -1 : 1;
-    if (sortField === 'cpu') { va = a.live_cpu_pct || 0; vb = b.live_cpu_pct || 0; }
+    if (sortField === 'cpu') { va = vmListCpu(a); vb = vmListCpu(b); if ((va === null) !== (vb === null)) return va === null ? 1 : -1; }
     else if (sortField === 'mem') { va = a.mem_percent || 0; vb = b.mem_percent || 0; }
     else if (sortField === 'state') { va = a.state; vb = b.state; }
     else { va = a.name; vb = b.name; }
@@ -246,6 +246,12 @@ function getFiltered() {
     return af - bf;
   });
   return l;
+}
+
+function vmListCpu(v) {
+  var recent = PCV.vmdiag ? PCV.vmdiag.recentCpu(v) : null;
+  if (typeof recent === 'number' && recent >= 0) return recent;
+  return typeof v.live_cpu_pct === 'number' && v.live_cpu_pct >= 0 ? v.live_cpu_pct : null;
 }
 
                                                                      
@@ -280,7 +286,7 @@ function _renderCore(skipContent) {
 
 
   var listErr = window.vmListError || null;
-  var newHash = vmList.map(function(v){return v.name+v.uuid+v.state+(v.live_cpu_pct||0);}).join('|') + ':' + Array.from(checkedVms).join(',') +
+  var newHash = vmList.map(function(v){return v.name+v.uuid+v.state+vmListCpu(v);}).join('|') + ':' + Array.from(checkedVms).join(',') +
     (listErr ? ':E:' + (listErr.code || '') + (listErr.message || '') : '') + ':S:' + _vmScopeKey();
   if (skipContent && newHash === _lastVmListHash) return;
   _lastVmListHash = newHash;
@@ -338,7 +344,7 @@ function _renderCore(skipContent) {
     var cardGrid = el('div', { class: 'sg grid-3' });
     l.forEach(function(v, ri) {
       var on = v.state === 'running';
-      var cp = v.live_cpu_pct || 0;
+      var cp = vmListCpu(v);
       var mp = typeof v.mem_percent === 'number' && v.mem_percent >= 0 ? v.mem_percent : null;
       cardGrid.appendChild(el('div', { class: 'hc', draggable: 'true', ondragstart: "event.dataTransfer.setData('text/plain','" + v.name + "')", style: 'cursor:grab;border-left:3px solid ' + (on ? 'var(--st-ok)' : 'var(--st-idle)'), onclick: 'selectedVmIndex=' + vmList.indexOf(v) + ";window.navigateTo('summary')" },
         el('div', { class: 'flex items-center gap-6 mb-6' },
@@ -350,7 +356,7 @@ function _renderCore(skipContent) {
           HN.statusDot(on ? 'ok' : 'idle', { glow: on }),
           el('b', null, v.name)),
         el('div', { class: 'flex gap-8 text-11' },
-          el('div', { class: 'flex-1' }, el('div', { class: 'color-muted' }, 'CPU ' + cp.toFixed(1) + '%'), HN.gauge({ value: cp, warn: 80, crit: 95, inline: true })),
+          el('div', { class: 'flex-1' }, el('div', { class: 'color-muted' }, 'CPU ' + (cp === null ? '—' : cp.toFixed(1) + '%')), HN.gauge({ value: cp, warn: 80, crit: 95, inline: true })),
           el('div', { class: 'flex-1' }, el('div', { class: 'color-muted' }, 'MEM ' + (mp === null ? '\u2014' : mp.toFixed(1) + '%')), mp === null ? null : HN.gauge({ value: mp, warn: 80, crit: 95, inline: true }))),
         el('div', { class: 'flex gap-8 mt-6 text-xs color-muted' },
           el('span', null, (v.vcpu || '?') + ' vCPU'),
@@ -373,7 +379,7 @@ function _renderCore(skipContent) {
     l.forEach((v, i) => {
       const ri = vmList.indexOf(v);
       const on = v.state === 'running';
-      const cp = v.live_cpu_pct || 0;
+      const cp = vmListCpu(v);
       const c = cp > 85 ? 'var(--red)' : cp > 60 ? 'var(--yellow)' : 'var(--green)';
       const star = favs.includes(v.name) ? '★' : '☆';
       parts.push(el('div', { class: 'vi ' + (ri === selectedVmIndex ? 'active' : ''), onclick: 'selectedVmIndex=' + ri + ";window.navigateTo(localStorage.getItem('pcv-last-vm-tab')||'summary')", oncontextmenu: 'showCtx(event,' + ri + ')' },
@@ -384,8 +390,8 @@ function _renderCore(skipContent) {
         el('span', { class: 'fav-star', onclick: "event.stopPropagation();toggleFavorite('" + escapeAttr(v.name) + "')", title: 'Favorite' }, star),
         HN.statusDot(on ? 'ok' : 'idle', { glow: on }),
         el('span', { class: 'nm' }, v.name),
-        el('span', { class: 'mini-bar' }, el('span', { class: 'mini-fill pcv-bar-fill-inline', style: '--bw:' + cp + '%;--bc:' + c })),
-        el('span', { class: 'st' }, cp.toFixed(0) + '%'),
+        el('span', { class: 'mini-bar' }, el('span', { class: 'mini-fill pcv-bar-fill-inline', style: '--bw:' + (cp || 0) + '%;--bc:' + c })),
+        el('span', { class: 'st' }, cp === null ? '—' : cp.toFixed(0) + '%'),
         el('canvas', { class: 'vm-spark', id: 'spark-' + v.name, width: '40', height: '14', style: 'vertical-align:middle;margin-left:4px' })));
     });
   }
@@ -680,7 +686,7 @@ async function renderSummary(b, v) {
   if (summaryResults[2].status === 'fulfilled')
     networks = unwrapList(summaryResults[2].value);
 
-  var cpuPct = metrics.cpu || v.live_cpu_pct || 0;
+  var cpuPct = typeof metrics.cpu === 'number' && metrics.cpu >= 0 ? metrics.cpu : (typeof v.live_cpu_pct === 'number' && v.live_cpu_pct >= 0 ? v.live_cpu_pct : null);
 
   var memPct = typeof metrics.mem === 'number' && metrics.mem >= 0 ? metrics.mem : (typeof v.mem_percent === 'number' && v.mem_percent >= 0 ? v.mem_percent : null);
   var vcpu = metrics.vcpu || v.vcpu || '-';
@@ -697,7 +703,7 @@ async function renderSummary(b, v) {
     on ? _L('헤더의 [디스크 사용량]', 'Use the Disk Usage button in the header') : _L('실행 중인 VM에서 확인 가능', 'Available while running'));
 
                                             
-  v.live_cpu_pct = cpuPct;
+  if (cpuPct !== null) v.live_cpu_pct = cpuPct;
   if (memPct !== null) v.mem_percent = memPct;
   v.vcpu = vcpu;
   v.memory_mb = memMb;
@@ -715,7 +721,7 @@ async function renderSummary(b, v) {
     ]),
     HN.card('⚙ CPU', [
       HN.row('vCPU', String(vcpu)),
-      HN.row(_L('사용률', 'Usage'), el('span', { class: cpuHi ? 'color-red' : 'color-green' }, cpuPct.toFixed(1) + '%')),
+      HN.row(_L('사용률', 'Usage'), el('span', { class: cpuPct === null ? 'color-muted' : (cpuHi ? 'color-red' : 'color-green') }, cpuPct === null ? '—' : cpuPct.toFixed(1) + '%')),
       HN.gauge({ value: cpuPct, warn: 80, crit: 95, inline: true })
     ]),
     HN.card('📌 ' + _L('메모리', 'Memory'), [
@@ -1006,6 +1012,7 @@ PCV.vmScope = {
 };
 
 PCV.vm = Object.assign(PCV.vm || {}, {
+  listCpu: vmListCpu,
   render: render,
   setSort: setSort,
   getFiltered: getFiltered,

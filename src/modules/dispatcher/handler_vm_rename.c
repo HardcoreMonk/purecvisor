@@ -33,6 +33,7 @@
 #include "modules/virt/vm_manager.h"
 #include "modules/network/vpc/vpc_manager.h"
 #include "utils/pcv_spawn.h"
+#include "utils/pcv_zfs_exec.h"
 #include "utils/pcv_validate.h"
 #include "utils/pcv_log.h"
 #include "modules/virt/virt_conn_pool.h"
@@ -463,14 +464,15 @@ _vm_rename_zfs_exists(const gchar *dataset)
                                                          
    
 static gboolean
-_vm_rename_zfs_rename(const gchar *from, const gchar *to, gchar **error_msg)
+_vm_rename_zfs_rename(const gchar *from, const gchar *to, gboolean undo, gchar **error_msg)
 {
     gchar *stderr_s = NULL;
-    const gchar *argv[] = {"zfs", "rename", from, to, NULL};
-    gboolean ok = pcv_spawn_sync(argv, NULL, &stderr_s, NULL);
+    g_autoptr(GError) error = NULL;
+    gboolean ok = undo ? pcv_zfs_rename_undo(from, to, &stderr_s, &error)
+                       : pcv_zfs_rename_try_locked(from, to, &stderr_s, &error);
     if (!ok && error_msg) {                                                   
-        *error_msg = g_strdup_printf("zfs rename %s -> %s failed: %s",
-                                     from, to, stderr_s ? stderr_s : "unknown error");
+        *error_msg = g_strdup_printf("zfs rename %s -> %s failed: %s", from, to,
+                                     stderr_s && *stderr_s ? stderr_s : (error ? error->message : "unknown error"));
     }
     g_free(stderr_s);
     return ok;
@@ -500,7 +502,7 @@ _vm_rename_storage_apply(PcvVmRenamePlan *plan, gchar **error_msg)
                                              plan->new_dataset);
             return FALSE;
         }
-        return _vm_rename_zfs_rename(plan->old_dataset, plan->new_dataset, error_msg);
+        return _vm_rename_zfs_rename(plan->old_dataset, plan->new_dataset, FALSE, error_msg);
     }
 
     if (plan->disk_kind == PCV_VM_RENAME_DISK_FILE) {
@@ -544,7 +546,7 @@ _vm_rename_storage_rollback(PcvVmRenamePlan *plan)
         if (plan->new_dataset && plan->old_dataset &&
             _vm_rename_zfs_exists(plan->new_dataset)) {
             gchar *ignored = NULL;                                          
-            if (!_vm_rename_zfs_rename(plan->new_dataset, plan->old_dataset, &ignored)) {
+            if (!_vm_rename_zfs_rename(plan->new_dataset, plan->old_dataset, TRUE, &ignored)) {
                 PCV_LOG_ERROR("vm_rename", "storage rollback failed: %s",
                               ignored ? ignored : "unknown error");
             }
@@ -652,6 +654,11 @@ handle_vm_rename_request(JsonObject *params, const gchar *rpc_id,
     if (!pcv_validate_vm_name(old_name) || !pcv_validate_vm_name(new_name)) {
         pcv_disp_send_rpc_error(server, connection, rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
                         "Invalid VM name: only [A-Za-z0-9_-], max 64 chars");
+        return;
+    }
+    if (new_name[0] == '-') {
+        pcv_disp_send_rpc_error(server, connection, rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
+                        "VM name must not start with '-'");
         return;
     }
                                                                                

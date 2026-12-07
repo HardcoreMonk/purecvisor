@@ -25,6 +25,7 @@
 #include "modules/auth/pcv_rbac.h"
 #include "modules/audit/pcv_audit.h"
 #include "modules/resource/resource_gate.h"
+#include "modules/network/vpc/vpc_manager.h"
 #include "api/uds_server.h"
 #include "utils/pcv_log.h"
 
@@ -110,6 +111,11 @@ pcv_container_create_mode_check(JsonObject *params, GSocketConnection *conn,
                                                                                
     if (requested == 0 && pcv_disp_dispatcher_caller_role(params, conn) < PCV_ROLE_ADMIN)
         return _mode_reject(out, PURE_RPC_ERR_FORBIDDEN, g_strdup("privileged containers require admin role"));
+
+    const gchar *wanted = params ? pcv_disp_json_string_member(params, "network_bridge") : NULL;
+    if (pcv_vpc_bridge_is_managed(wanted && *wanted ? wanted : PCV_LXC_DEFAULT_BRIDGE))
+        return _mode_reject(out, PURE_RPC_ERR_CONFLICT,
+                            g_strdup("VPC-managed bridges cannot be used by container.create"));
                                                                                           
     if (!_bridge_allowed(params, conn, out))
         return FALSE;

@@ -28,6 +28,8 @@
 #define VNC_QUEUE_CAP (4u * 1024u * 1024u)
 #define VNC_FRAME_CAP (32u * 1024u)
 #define VNC_MAX_SESSIONS 8
+
+#define VNC_MAX_PREAUTH_PER_CLIENT 2
 #ifndef PCV_VNC_AUTH_TIMEOUT_MS
 #define PCV_VNC_AUTH_TIMEOUT_MS 5000
 #endif
@@ -48,8 +50,10 @@ typedef struct {
     GIOChannel *tcp_chan;
     GSource *tcp_watch, *write_watch, *deadline, *progress_watch;
     GByteArray *pending;
+    struct VncSlot *slot;
     gchar *nonce, *client_ip;
     gchar *auth_subject;                                                   
+    gchar *auth_jti;
     gchar *vm_uuid;                                                                               
     gint auth_role;                                                               
     guint64 sequence;
@@ -58,7 +62,7 @@ typedef struct {
 } VncProxy;
 
 typedef struct { gchar *token, *uuid, *client_ip; int requested_port; } VncAuth;
-typedef struct { int port; gchar *subject; gchar *uuid; gint role; } VncAuthResult;                                                
+typedef struct { int port; gchar *subject; gchar *uuid; gchar *jti; gint role; } VncAuthResult;
 static gint vnc_sessions;
 static gint vnc_auth_tasks, vnc_close_waits, vnc_transport_closes;
 static gboolean vnc_stopping;                         
@@ -75,9 +79,41 @@ static void _vnc_source_clear(GSource **source)
 }
 
                                                            
+typedef struct VncSlot { gchar *client_ip; gboolean preauth; } VncSlot;
+
+static GMutex vnc_preauth_mu;
+static GHashTable *vnc_preauth;
+
+static VncSlot *_vnc_preauth_take(const char *client_ip)
+{
+    g_mutex_lock(&vnc_preauth_mu);
+    if (!vnc_preauth) vnc_preauth = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    gboolean admitted = pcv_client_identity_admission_try(vnc_preauth, client_ip, VNC_MAX_PREAUTH_PER_CLIENT);
+    g_mutex_unlock(&vnc_preauth_mu);
+    if (!admitted) return NULL;
+    VncSlot *slot = g_new0(VncSlot, 1);
+    slot->client_ip = g_strdup(client_ip);
+    slot->preauth = TRUE;
+    return slot;
+}
+
+static void _vnc_preauth_release(VncSlot *slot)
+{
+    g_mutex_lock(&vnc_preauth_mu);
+    if (slot->preauth) {
+        slot->preauth = FALSE;
+        gint count = GPOINTER_TO_INT(g_hash_table_lookup(vnc_preauth, slot->client_ip));
+        if (count <= 1) g_hash_table_remove(vnc_preauth, slot->client_ip);
+        else g_hash_table_insert(vnc_preauth, g_strdup(slot->client_ip), GINT_TO_POINTER(count - 1));
+    }
+    g_mutex_unlock(&vnc_preauth_mu);
+}
+
+static void _vnc_slot_free(VncSlot *slot)
+{ _vnc_preauth_release(slot); g_free(slot->client_ip); g_free(slot); }
                                                      
 static void _vnc_budget_release(gpointer data, GObject *object)
-{ (void)data; (void)object; g_atomic_int_add(&vnc_sessions, -1); }
+{ (void)object; g_atomic_int_add(&vnc_sessions, -1); _vnc_slot_free(data); }
 
 static void _vnc_proxy_free(VncProxy *vp)
 {
@@ -99,6 +135,7 @@ static void _vnc_proxy_free(VncProxy *vp)
     g_clear_pointer(&vp->pending, g_byte_array_unref);
     g_clear_pointer(&vp->nonce, g_free);
     g_clear_pointer(&vp->auth_subject, g_free);
+    g_clear_pointer(&vp->auth_jti, g_free);
     g_clear_pointer(&vp->vm_uuid, g_free);
     g_clear_pointer(&vp->client_ip, g_free);
     g_clear_pointer(&vp->context, g_main_context_unref);
@@ -338,7 +375,7 @@ static void _vnc_auth_result_free(gpointer data)
 {
     VncAuthResult *result = data;
     if (!result) return;
-    g_free(result->subject); g_free(result->uuid); g_free(result);
+    g_free(result->subject); g_free(result->uuid); g_free(result->jti); g_free(result);
 }
 
                                                                                                  
@@ -377,6 +414,7 @@ static void _vnc_auth_worker(GTask *task, gpointer source, gpointer data, GCance
     result->port = port;
     result->subject = port ? subject : NULL;
     result->uuid = port && canonical[0] ? g_strdup(canonical) : NULL;
+    result->jti = port ? pcv_jwt_token_id(auth->token) : NULL;
     result->role = role;
     if (!port) g_free(subject);
     g_task_return_pointer(task, result, _vnc_auth_result_free);
@@ -402,10 +440,13 @@ static void _vnc_auth_done(GObject *source, GAsyncResult *result, gpointer data)
     if (!vp) { _vnc_auth_result_free(outcome); return; }
                                                                                   
                                                                       
-    if (port && (!auth || pcv_rbac_subject_check_token(outcome->subject, auth->token, NULL) != PCV_SUBJECT_OK))
+    PcvRole now = PCV_ROLE_VIEWER;
+    if (port && (!auth || pcv_rbac_subject_check_token(outcome->subject, auth->token, &now) != PCV_SUBJECT_OK
+                 || (gint)now < outcome->role || (outcome->jti && pcv_jwt_blacklist_check(outcome->jti))))
         port = 0;
     if (port) {
         vp->auth_subject = g_steal_pointer(&outcome->subject);
+        vp->auth_jti = g_steal_pointer(&outcome->jti);
         vp->vm_uuid = g_steal_pointer(&outcome->uuid);
         vp->auth_role = outcome->role;
     }
@@ -413,6 +454,7 @@ static void _vnc_auth_done(GObject *source, GAsyncResult *result, gpointer data)
     if (vnc_stopping || pcv_drain_is_shutdown() || !port || soup_websocket_connection_get_state(vp->ws) != SOUP_WEBSOCKET_STATE_OPEN) {
         _vnc_proxy_close(vp, "VNC authorization failed"); return;
     }
+    _vnc_preauth_release(vp->slot);
     _vnc_source_clear(&vp->deadline);
     vp->tcp_fd = socket(AF_INET, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK, 0);
     if (vp->tcp_fd < 0) { _vnc_proxy_close(vp, "VNC socket failed"); return; }
@@ -515,15 +557,21 @@ static void _on_vnc_connected(SoupServer *server, SoupServerMessage *msg, const 
     if(params)g_hash_table_unref(params);
     if(!valid){soup_websocket_connection_close(conn,1008,"VNC query rejected");return;}
     if (vnc_stopping || pcv_drain_is_shutdown()) { soup_websocket_connection_close(conn, 1001, "VNC server shutdown"); return; }
+
+    const char *client_ip=pcv_rest_client_identity_get_client_ip(pcv_rest_client_identity_get(msg));
+    VncSlot *slot=_vnc_preauth_take(client_ip);
+    if(!slot){
+        PCV_LOG_WARN(WS_LOG_DOM,"VNC connection rejected — unauthenticated limit (%d) for %s",VNC_MAX_PREAUTH_PER_CLIENT,client_ip);
+        soup_websocket_connection_close(conn,1008,"VNC unauthenticated connection limit");return;
+    }
     gint count=g_atomic_int_get(&vnc_sessions);
     while(count<VNC_MAX_SESSIONS && !g_atomic_int_compare_and_exchange(&vnc_sessions,count,count+1))count=g_atomic_int_get(&vnc_sessions);
-    if(count>=VNC_MAX_SESSIONS){soup_websocket_connection_close(conn,1008,"VNC session limit");return;}
-    g_object_weak_ref(G_OBJECT(conn),_vnc_budget_release,NULL);
+    if(count>=VNC_MAX_SESSIONS){_vnc_slot_free(slot);soup_websocket_connection_close(conn,1008,"VNC session limit");return;}
+    g_object_weak_ref(G_OBJECT(conn),_vnc_budget_release,slot);
     VncProxy *vp=g_new0(VncProxy,1);
-    vp->ws=g_object_ref(conn);vp->tcp_fd=-1;vp->port=port;
+    vp->ws=g_object_ref(conn);vp->tcp_fd=-1;vp->port=port;vp->slot=slot;
     vp->context=g_main_context_ref_thread_default();vp->pending=g_byte_array_new();
-    const PcvRestClientIdentity *identity=pcv_rest_client_identity_get(msg);
-    vp->client_ip=g_strdup(pcv_rest_client_identity_get_client_ip(identity));
+    vp->client_ip=g_strdup(client_ip);
     guint8 random[16];ssize_t n=getrandom(random,sizeof(random),0);
     if(n!=sizeof(random)){_vnc_proxy_close(vp,"VNC initialization failed");return;}
     vp->nonce=g_base64_encode(random,sizeof(random));
@@ -568,6 +616,21 @@ static void _vnc_close_vm(const gchar *uuid)
         }
         if (!victim) return;
         _vnc_proxy_close(victim, "VNC owner changed");
+    }
+}
+
+static void _vnc_close_revoked(const char *user, const char *jti, gint kept_role, const char *reason)
+{
+    for (;;) {
+        VncProxy *victim = NULL;
+        for (guint i = 0; vnc_proxies && i < vnc_proxies->len && !victim; i++) {
+            VncProxy *candidate = g_ptr_array_index(vnc_proxies, i);
+            gboolean hit = jti ? !g_strcmp0(candidate->auth_jti, jti)
+                : candidate->auth_subject && !g_strcmp0(candidate->auth_subject, user) && candidate->auth_role > kept_role;
+            if (hit) victim = candidate;
+        }
+        if (!victim) return;
+        _vnc_proxy_close(victim, reason);
     }
 }
 

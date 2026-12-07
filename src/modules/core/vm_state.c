@@ -196,6 +196,7 @@ static sqlite3  *g_db   = NULL;
 
    
                   
+static gboolean  g_db_in_memory = FALSE;
   
                    
                                                     
@@ -274,7 +275,7 @@ static const gchar *_op_name(gint op) {
 
 
                                                                       
-static void _ensure_owner_column(void) {
+static gboolean _ensure_owner_column(void) {
     sqlite3_stmt *st = NULL;
     gboolean has = FALSE;
     if (sqlite3_prepare_v2(g_db, "PRAGMA table_info(vm_locks);", -1, &st, NULL) == SQLITE_OK) {
@@ -285,8 +286,51 @@ static void _ensure_owner_column(void) {
         }
         sqlite3_finalize(st);
     }
-    if (!has && sqlite3_exec(g_db, "ALTER TABLE vm_locks ADD COLUMN owner TEXT;", NULL, NULL, NULL) != SQLITE_OK)
+    if (!has && sqlite3_exec(g_db, "ALTER TABLE vm_locks ADD COLUMN owner TEXT;", NULL, NULL, NULL) != SQLITE_OK) {
         g_critical("[vm_state] failed to add vm_locks.owner: %s", sqlite3_errmsg(g_db));
+        return FALSE;
+    }
+    return TRUE;
+}
+
+static gboolean _open_lock_db(const gchar *db_path) {
+
+    int rc = sqlite3_open(db_path, &g_db);
+    if (rc != SQLITE_OK) {
+        g_critical("[vm_state] Cannot open database '%s': %s", db_path, sqlite3_errmsg(g_db));
+        goto fail;
+    }
+
+    rc = sqlite3_exec(g_db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
+    log_sqlite_error("PRAGMA journal_mode=WAL", rc);
+
+    rc = sqlite3_exec(g_db, "PRAGMA wal_autocheckpoint=1000;", NULL, NULL, NULL);
+    log_sqlite_error("PRAGMA wal_autocheckpoint", rc);
+
+    rc = sqlite3_exec(g_db, "PRAGMA busy_timeout=5000;", NULL, NULL, NULL);
+    log_sqlite_error("PRAGMA busy_timeout", rc);
+
+    const gchar *create_sql =
+        "CREATE TABLE IF NOT EXISTS vm_locks ("
+        "  vm_id      TEXT    PRIMARY KEY,"
+        "  op_type    INTEGER NOT NULL,"
+        "  pid        INTEGER NOT NULL,"
+        "  locked_at  INTEGER NOT NULL,"
+        "  owner      TEXT"
+        ");";
+    rc = sqlite3_exec(g_db, create_sql, NULL, NULL, NULL);
+    if (rc != SQLITE_OK) {
+        g_critical("[vm_state] Failed to create vm_locks table in '%s': %s", db_path, sqlite3_errmsg(g_db));
+        goto fail;
+    }
+    if (!_ensure_owner_column())
+        goto fail;
+    return TRUE;
+
+fail:
+    sqlite3_close(g_db);
+    g_db = NULL;
+    return FALSE;
 }
 
 
@@ -330,41 +374,21 @@ void init_pending_state_machine(void) {
     }
 
                                           
-    int rc = sqlite3_open(db_path, &g_db);
-    g_free(db_dir);                                              
-    if (rc != SQLITE_OK) {
-        g_critical("[vm_state] Cannot open database '%s': %s", db_path, sqlite3_errmsg(g_db));
-        g_db = NULL;                                                         
+    g_db_in_memory = FALSE;
+    if (!_open_lock_db(db_path)) {
+        g_db_in_memory = TRUE;
+        if (!_open_lock_db(":memory:")) {
+            g_critical("[vm_state] in-memory lock database also failed — VM operations run WITHOUT locks");
+            g_free(db_dir);
+            return;
+        }
+        g_critical("[vm_state] falling back to in-memory VM operation locks: '%s' is unusable. Operations stay "
+                   "serialized but lock records are lost on restart. Check the file and its directory, "
+                   "then restart the daemon.", db_path);
+        g_free(db_dir);
         return;
     }
-
-                                                 
-    rc = sqlite3_exec(g_db, "PRAGMA journal_mode=WAL;", NULL, NULL, NULL);
-    log_sqlite_error("PRAGMA journal_mode=WAL", rc);
-
-                                                                    
-    rc = sqlite3_exec(g_db, "PRAGMA wal_autocheckpoint=1000;", NULL, NULL, NULL);
-    log_sqlite_error("PRAGMA wal_autocheckpoint", rc);
-
-                                                           
-    rc = sqlite3_exec(g_db, "PRAGMA busy_timeout=5000;", NULL, NULL, NULL);
-    log_sqlite_error("PRAGMA busy_timeout", rc);
-
-                                                        
-    const gchar *create_sql =
-        "CREATE TABLE IF NOT EXISTS vm_locks ("
-        "  vm_id      TEXT    PRIMARY KEY,"                                        
-        "  op_type    INTEGER NOT NULL,"                                  
-        "  pid        INTEGER NOT NULL,"                        
-        "  locked_at  INTEGER NOT NULL,"                                
-        "  owner      TEXT"                                                                
-        ");";
-    rc = sqlite3_exec(g_db, create_sql, NULL, NULL, NULL);
-    if (rc != SQLITE_OK) {
-        g_critical("[vm_state] Failed to create vm_locks table: %s", sqlite3_errmsg(g_db));
-        return;
-    }
-    _ensure_owner_column();
+    g_free(db_dir);
 
                                                            
       
@@ -384,7 +408,7 @@ void init_pending_state_machine(void) {
        
     const gchar *select_sql = "SELECT vm_id, pid FROM vm_locks;";
     sqlite3_stmt *stmt = NULL;
-    rc = sqlite3_prepare_v2(g_db, select_sql, -1, &stmt, NULL);
+    int rc = sqlite3_prepare_v2(g_db, select_sql, -1, &stmt, NULL);
     if (rc == SQLITE_OK) {
           
                                                  
@@ -606,6 +630,10 @@ done:
     if (stmt) sqlite3_finalize(stmt);
     g_mutex_unlock(&g_db_mutex);
     return result;
+}
+
+gboolean pcv_vm_state_is_degraded(void) {
+    return !g_db || g_db_in_memory;
 }
 
    

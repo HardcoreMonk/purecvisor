@@ -96,6 +96,8 @@
 #include "../../utils/pcv_log.h"
 #include "../../utils/pcv_validate.h"
 #include "../../modules/virt/virt_conn_pool.h"
+#include "modules/virt/vm_start_capacity.h"                                                           
+#include <libvirt/virterror.h>
 
 #include <glib.h>
 #include <glib/gstdio.h>
@@ -387,7 +389,7 @@ static void _policies_load(void)
 static void
 _fsfreeze_vm(const gchar *vm_name)
 {
-    const gchar *argv[] = {"virsh", "domfsfreeze", vm_name, NULL};
+    const gchar *argv[] = {"virsh", "domfsfreeze", "--", vm_name, NULL};
     gchar *out = nullptr;
     GError *err = nullptr;
     if (pcv_spawn_sync(argv, &out, NULL, &err)) {
@@ -412,7 +414,7 @@ _fsfreeze_vm(const gchar *vm_name)
 static void
 _fsthaw_vm(const gchar *vm_name)
 {
-    const gchar *argv[] = {"virsh", "domfsthaw", vm_name, NULL};
+    const gchar *argv[] = {"virsh", "domfsthaw", "--", vm_name, NULL};
     (void)pcv_spawn_sync(argv, NULL, NULL, NULL);
     PCV_LOG_INFO(BACKUP_LOG_DOM, "Thawed filesystem for VM '%s'", vm_name);
 }
@@ -569,11 +571,10 @@ static gboolean _create_snapshot(const gchar *vm_name, const gchar *snap_name)
     const gchar *pool = pcv_config_get_zvol_pool();
     gchar *target = g_strdup_printf("%s/%s@%s", pool, vm_name, snap_name);
 
-    const gchar *argv[] = {"zfs", "snapshot", target, NULL};
     gchar *stderr_buf = nullptr;
     GError *err = nullptr;
 
-    gboolean ok = pcv_spawn_sync(argv, NULL, &stderr_buf, &err);
+    gboolean ok = pcv_zfs_snapshot_locked(target, &stderr_buf, &err);                     
     if (!ok) {
         PCV_LOG_WARN(BACKUP_LOG_DOM, "Snapshot create failed: %s — %s",
                      target, err ? err->message : (stderr_buf ? stderr_buf : "unknown"));
@@ -1260,20 +1261,17 @@ GPtrArray *pcv_backup_history_paged(const gchar *vm_name,
                         
                             
                                                              
-                                                               
+                                                                     
                             
   
                                                  
   
        
                                                               
-                                                                      
-                            
+                                                                                                  
+                                                                
                                                              
                                                              
-  
-          
-                                  
   
                      
    
@@ -1301,57 +1299,57 @@ gboolean pcv_backup_restore(const gchar *vm_name,
     gchar *target = g_strdup_printf("%s/%s@%s", pool, vm_name, snapshot_name);
 
     PCV_LOG_INFO(BACKUP_LOG_DOM, "Restoring: %s", target);
-
-                               
-                                                      
+                                                                                           
     gboolean running = FALSE;
+    gchar *refused = NULL;                                                       
     virConnectPtr conn = virt_conn_pool_acquire();
-    if (conn) {
-        virDomainPtr dom = virDomainLookupByName(conn, vm_name);
-        if (dom) {
-            int state = 0, reason = 0;
-            if (virDomainGetState(dom, &state, &reason, 0) == 0) {
-                running = (state == VIR_DOMAIN_RUNNING ||
-                           state == VIR_DOMAIN_PAUSED);
+    virDomainPtr dom = conn ? virDomainLookupByName(conn, vm_name) : NULL;
+    if (!conn) {
+        refused = g_strdup("libvirt connection is unavailable");
+    } else if (!dom) {                                          
+        virErrorPtr e = virGetLastError();
+        if (!e || e->code != VIR_ERR_NO_DOMAIN) refused = g_strdup_printf("VM lookup failed: %s", virGetLastErrorMessage());
+    } else {
+        int state = 0, reason = 0;
+        if (virDomainGetState(dom, &state, &reason, 0) != 0)
+            refused = g_strdup_printf("VM state query failed: %s", virGetLastErrorMessage());
+        else
+            running = pcv_vm_start_info_active(state);                                                     
+        if (was_running) *was_running = running;
+        if (running) {
+            PCV_LOG_INFO(BACKUP_LOG_DOM, "Restore: shutting down VM '%s' before rollback", vm_name);
+            virDomainShutdown(dom);
+            for (int i = 0; i < 50; i++) {            
+                g_usleep(100 * 1000);
+                if (virDomainGetState(dom, &state, &reason, 0) != 0 || state == VIR_DOMAIN_SHUTOFF) break;
             }
-            if (was_running) *was_running = running;
-            if (running) {
-                PCV_LOG_INFO(BACKUP_LOG_DOM,
-                             "Restore: shutting down VM '%s' before rollback",
-                             vm_name);
-                virDomainShutdown(dom);
-                for (int i = 0; i < 50; i++) {            
+            if (virDomainGetState(dom, &state, &reason, 0) == 0 && state != VIR_DOMAIN_SHUTOFF) {
+                PCV_LOG_WARN(BACKUP_LOG_DOM, "Restore: graceful shutdown timeout — force-destroying VM '%s'", vm_name);
+                virDomainDestroy(dom);
+                for (int i = 0; i < 50; i++) {                                          
                     g_usleep(100 * 1000);
-                    if (virDomainGetState(dom, &state, &reason, 0) != 0) break;
-                    if (state == VIR_DOMAIN_SHUTOFF) break;
-                }
-                if (virDomainGetState(dom, &state, &reason, 0) == 0 &&
-                    state != VIR_DOMAIN_SHUTOFF) {
-                    PCV_LOG_WARN(BACKUP_LOG_DOM,
-                                 "Restore: graceful shutdown timeout — "
-                                 "force-destroying VM '%s'", vm_name);
-                    virDomainDestroy(dom);
-                                                                       
-                    for (int i = 0; i < 50; i++) {
-                        g_usleep(100 * 1000);
-                        if (virDomainGetState(dom, &state, &reason, 0) != 0) break;
-                        if (state == VIR_DOMAIN_SHUTOFF) break;
-                    }
+                    if (virDomainGetState(dom, &state, &reason, 0) != 0 || state == VIR_DOMAIN_SHUTOFF) break;
                 }
             }
-            virDomainFree(dom);
+            if (virDomainGetState(dom, &state, &reason, 0) != 0 || state != VIR_DOMAIN_SHUTOFF)
+                refused = g_strdup("could not confirm the VM is shut off");
         }
-        virt_conn_pool_release(conn);
+        if (!refused) refused = pcv_vm_managed_save_refusal(dom);                                   
+        virDomainFree(dom);
     }
-
-    const gchar *argv[] = {"zfs", "rollback", "-r", target, NULL};
+    if (conn) virt_conn_pool_release(conn);
+    if (refused) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Restore refused: %s. Disk was not changed.", refused);
+        PCV_LOG_WARN(BACKUP_LOG_DOM, "Restore refused: %s — %s", target, refused);
+        g_free(refused); g_free(target); _vm_backup_unlock(vm_name);
+        return FALSE;
+    }
     gchar *stderr_buf = nullptr;
     GError *local_err = nullptr;
 
-    gboolean ok = pcv_spawn_sync(argv, NULL, &stderr_buf, &local_err);
+    gboolean ok = pcv_zfs_rollback_locked(target, &stderr_buf, &local_err);                         
     if (!ok) {
-        const gchar *msg = local_err ? local_err->message
-                         : (stderr_buf ? stderr_buf : "ZFS rollback failed");
+        const gchar *msg = local_err ? local_err->message : (stderr_buf ? stderr_buf : "ZFS rollback failed");
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", msg);
         PCV_LOG_WARN(BACKUP_LOG_DOM, "Restore failed: %s — %s", target, msg);
     } else {
@@ -1370,7 +1368,7 @@ gboolean pcv_backup_restore(const gchar *vm_name,
                                    
                                                                     
 
-#define BACKUP_DIR_DEFAULT "/var/lib/purecvisor/backups"
+#define BACKUP_DIR_DEFAULT PCV_BACKUP_DIR_DEFAULT
 #define INCR_SNAP_PREFIX   "pcv-incr-"                                        
 
    
@@ -1494,11 +1492,10 @@ JsonObject *pcv_backup_incremental(const gchar *vm_name, GError **error)
 
     gchar *new_snap = g_strdup_printf("%s/%s@%s", pool, vm_name, snap_name);
 
-    const gchar *snap_argv[] = {"zfs", "snapshot", new_snap, NULL};
     gchar *stderr_buf = nullptr;
     GError *local_err = nullptr;
 
-    gboolean ok = pcv_spawn_sync(snap_argv, NULL, &stderr_buf, &local_err);
+    gboolean ok = pcv_zfs_snapshot_locked(new_snap, &stderr_buf, &local_err);                     
     if (!ok) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
                     "Failed to create snapshot %s: %s",
@@ -1860,7 +1857,7 @@ _enforce_remote_retention(const gchar *pool, const gchar *vm_name,
                                                         
                                                    
                                                                          
-             
+                                              
   
                      
    
@@ -1980,14 +1977,14 @@ gboolean pcv_backup_replicate(const gchar *vm_name,
                      incremental ? "incremental" : "full",
                      elapsed);
 
-                                            
-        _verify_replication(latest, target_node, user);
-
-                                     
-        gint remote_retention = pcv_config_get_int("backup", "remote_retention", 0);
-        if (remote_retention > 0) {
+                                                                           
+        ok = _verify_replication(latest, target_node, user);
+        if (!ok)
+            g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s replication of %s was sent but the remote snapshot "
+                        "could not be confirmed: %s on %s", incremental ? "Incremental" : "Full", vm_name, latest, target_node);
+        gint remote_retention = ok ? pcv_config_get_int("backup", "remote_retention", 0) : 0;
+        if (remote_retention > 0)
             _enforce_remote_retention(pool, vm_name, target_node, user, remote_retention);
-        }
     }
 
     g_free(stderr_buf);

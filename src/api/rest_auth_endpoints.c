@@ -267,6 +267,7 @@ _logout_blacklist_access(const gchar *auth_hdr)
                 gint64 exp = json_object_get_int_member_with_default(o, "exp", 0);
                 if (jti && exp > 0) {
                     pcv_jwt_blacklist_add(jti, exp);
+                    pcv_ws_close_vnc_token(jti);
                 }
             }
             g_object_unref(parser);
@@ -358,6 +359,8 @@ pcv_rest_auth_logout(PcvRestRequest *rq)
             GError *err = nullptr;
             store_ok = pcv_rbac_revoke_session(who, &err);
             if (err) g_error_free(err);
+            if (store_ok)
+                pcv_ws_close_vnc_sessions(who);
         }
         if (sub)
             _logout_blacklist_access(auth_hdr);
@@ -458,6 +461,7 @@ pcv_rest_auth_password(PcvRestRequest *rq)
         pcv_audit_log(sub, "auth.password.change", "self change",
                       "ok", 0, 0, rip);
         PCV_LOG_INFO(REST_LOG_DOM, "Password changed for '%s' (refresh sessions revoked)", sub);
+        pcv_ws_close_vnc_sessions(sub);
         g_free(sub);
         if (body) json_object_unref(body);
 
@@ -769,7 +773,7 @@ pcv_rest_auth_totp_verify(PcvRestRequest *rq)
         gchar  *refresh = nullptr;
         GError *ierr    = nullptr;
         g_autofree gchar *pending_nonce = pcv_jwt_identity_nonce(pending_tok);
-        gchar  *token   = pcv_rbac_issue_tokens(username, pending_nonce, &refresh, &ierr);
+        gchar  *token   = pcv_rbac_issue_tokens_from(username, pending_nonce, client_ip, &refresh, &ierr);
         if (!token) {
             if (body) json_object_unref(body);
             pcv_rest_send_error(msg, 500, "INTERNAL",

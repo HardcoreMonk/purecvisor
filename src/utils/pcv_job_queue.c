@@ -686,7 +686,7 @@ pcv_job_cancel(const gchar *job_id)
                                                                       
     const gchar *sql =
         "UPDATE jobs SET status=4, outcome_known=0, recovery_reason='cancel_requested', detail='Cancellation requested; worker outcome unconfirmed', updated_at=?"
-        " WHERE job_id=? AND status < 2";
+        " WHERE job_id=? AND status < 2 AND generation=''";
     sqlite3_stmt *stmt = NULL;
     gint rc = sqlite3_prepare_v2(G.db, sql, -1, &stmt, NULL);
     if (rc == SQLITE_OK) rc = sqlite3_bind_int64(stmt, 1, now);

@@ -178,6 +178,8 @@ async function _tryRefreshToken() {
    
 
 function _redirectToLogin() {
+  _logoutGeneration++;
+  _refreshInProgress = null;
   _teardownSession();
   pcvSetLoginVisible(true);
   var la = document.getElementById('la');
@@ -216,9 +218,12 @@ function _fetchWithTimeout(url, opts, timeoutMs) {
    
 
 async function _fetchWithRefresh(url, opts, timeoutMs) {
+  var generation = _logoutGeneration;
   var r = await _fetchWithTimeout(url, opts, timeoutMs);
-  if (r.status === 401 && sessionStorage.getItem('pcv_refresh_token')) {
+
+  if (r.status === 401 && generation === _logoutGeneration && sessionStorage.getItem('pcv_refresh_token')) {
     var refreshed = await _tryRefreshToken();
+    if (generation !== _logoutGeneration) return r;
     if (refreshed) {
                                                        
       if (opts.headers) {
@@ -915,6 +920,23 @@ function _clearLoginSecret() {
   if (icon) icon.setAttribute('href', '#pcv-i-eye');
 }
 
+
+function _clearSessionRecords() {
+  if (typeof window.clearNotifications === 'function') window.clearNotifications();
+  if (typeof window.clearEvts === 'function') window.clearEvts();
+  var panel = document.getElementById('panel-events');
+  if (panel) panel.textContent = '';
+  _resetShellCache();
+}
+
+function _resetShellCache() {
+  if (window._shellSlow) window._shellSlow = { ctrs: null, alerts: null, sec: null, storage: null, healing: null, raw: {} };
+  if (window._dashVms) window._dashVms = [];
+  if (PCV.shell && PCV.shell.update) {
+    PCV.shell.update({ vms: null, ctrs: null, alerts: null, sec: null, storage: null, healing: null });
+  }
+}
+
 function _teardownSession() {
   _clearLoginSecret();
   window.authToken = '';
@@ -923,6 +945,7 @@ function _teardownSession() {
   sessionStorage.removeItem('pcv_user');
   _wsTeardown();
   window.currentUser = null;
+  _clearSessionRecords();
   if (PCV.modalCore && typeof PCV.modalCore.close === 'function') PCV.modalCore.close(true);
 }
 

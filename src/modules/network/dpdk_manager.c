@@ -477,7 +477,7 @@ static gboolean
 _check_dpdk_init(void)
 {
     gchar *out = NULL;
-    if (!_run_cmd("ovs-vsctl get Open_vSwitch . other_config:dpdk-init 2>/dev/null",
+    if (!_run_cmd("ovs-vsctl --if-exists get Open_vSwitch . other_config:dpdk-init 2>/dev/null",
                   &out, NULL)) {
         g_free(out);
         return FALSE;

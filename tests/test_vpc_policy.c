@@ -65,12 +65,43 @@ test_vpc_policy_source_guard_is_pair_bound(void)
     g_assert_nonnull(strstr(script,
         "ibrname \"pcvsweb\" ether saddr 02:00:00:00:00:10 ether type arp "
         "arp saddr ether 02:00:00:00:00:10 arp saddr ip 10.20.0.10 accept"));
-    g_assert_nonnull(strstr(script,
-        "ibrname \"pcvsweb\" ether type ip drop"));
-    g_assert_nonnull(strstr(script,
-        "ibrname \"pcvsweb\" ether type arp drop"));
-    g_assert_nonnull(strstr(script,
-        "ibrname \"pcvsweb\" ether type ip6 drop"));
+}
+
+static void
+test_vpc_policy_source_guard_drops_everything_not_allowed(void)
+{
+    g_autoptr(PcvVpcPolicySnapshot) snapshot = sample_snapshot();
+    g_autofree gchar *script = pcv_vpc_policy_build_script(snapshot);
+    g_auto(GStrv) lines = g_strsplit(script, "\n", -1);
+    static const gchar *prefix = "add rule bridge pcv_vpc_guard source_guard ";
+    guint guard_rules = 0;
+    for (guint i = 0; lines[i]; i++) {
+        if (!g_str_has_prefix(lines[i], prefix)) continue;
+        guard_rules++;
+        g_assert_true(g_str_has_prefix(lines[i] + strlen(prefix), "ibrname \""));
+    }
+    g_assert_cmpuint(guard_rules, >, 0);
+
+    static const gchar *bridges[] = { "pcvsweb", "pcvsdb", "pcvsprivate" };
+    for (guint b = 0; b < G_N_ELEMENTS(bridges); b++) {
+        g_autofree gchar *scope = g_strdup_printf("%sibrname \"%s\" ", prefix, bridges[b]);
+        g_autofree gchar *last_drop = g_strconcat(scope, "drop", NULL);
+        g_autofree gchar *server_drop = g_strconcat(scope, "udp dport 68 drop", NULL);
+        gint first_pair = -1, server = -1, last = -1, count = 0, final_at = -1;
+        for (guint i = 0; lines[i]; i++) {
+            if (!g_str_has_prefix(lines[i], scope)) continue;
+            if (g_str_equal(lines[i], server_drop)) server = (gint)i;
+            if (first_pair < 0 && strstr(lines[i], "ether saddr ")) first_pair = (gint)i;
+            if (g_str_equal(lines[i], last_drop)) { final_at = (gint)i; count++; }
+            last = (gint)i;
+        }
+
+        g_assert_cmpint(server, >=, 0);
+        if (first_pair >= 0) g_assert_cmpint(server, <, first_pair);
+
+        g_assert_cmpint(count, ==, 1);
+        g_assert_cmpint(final_at, ==, last);
+    }
 }
 
 static void
@@ -265,6 +296,7 @@ test_vpc_policy_register(void)
 {
     g_test_add_func("/vpc/policy/cross_drop_order", test_vpc_policy_cross_drop_precedes_nat_allow);
     g_test_add_func("/vpc/policy/source_guard", test_vpc_policy_source_guard_is_pair_bound);
+    g_test_add_func("/vpc/policy/source_guard_default_drop", test_vpc_policy_source_guard_drops_everything_not_allowed);
     g_test_add_func("/vpc/policy/service_publish", test_vpc_policy_publish_has_source_dnat_and_forward);
     g_test_add_func("/vpc/policy/service_publish_host_local_only",
                     test_vpc_policy_publish_dnat_is_host_local_only);

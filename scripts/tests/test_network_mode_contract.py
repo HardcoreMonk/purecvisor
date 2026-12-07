@@ -50,6 +50,8 @@ def main() -> int:
         shutil.copy2(ROOT / "src/bootstrap/pcv_bootstrap_single.c", bootstrap_target)
         for name in ("network_firewall.c", "network_firewall_nft.c"):
             shutil.copy2(ROOT / "src/modules/network" / name, be_target.parent / name)
+        dhcp_target = be_target.parent / "network_dhcp.c"
+        shutil.copy2(ROOT / "src/modules/network/network_dhcp.c", dhcp_target)
 
         original = ui_target.read_text(encoding="utf-8")
         mutated = original.replace(
@@ -79,8 +81,8 @@ def main() -> int:
         be_target.write_text(backend, encoding="utf-8")
         bootstrap = bootstrap_target.read_text(encoding="utf-8")
         mutated_bootstrap = bootstrap.replace(
-            "if (network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err)) {",
-            "if (!dhcp_up && network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err)) {",
+            "if (network_dhcp_converge_on_boot(def_br, def_cidr, &net_err)) {",
+            "if (!dhcp_up && network_dhcp_converge_on_boot(def_br, def_cidr, &net_err)) {",
             1,
         )
         assert mutated_bootstrap != bootstrap, "bootstrap DHCP gate mutation anchor missing"
@@ -90,6 +92,17 @@ def main() -> int:
         assert "TOCTOU 게이트 잔존" in rejected.stdout, rejected.stdout
 
         bootstrap_target.write_text(bootstrap, encoding="utf-8")
+        dhcp = dhcp_target.read_text(encoding="utf-8")
+        mutated_dhcp = dhcp.replace(
+            "network_dhcp_start_ex(bridge_name, cidr, TRUE, NULL, &local)",
+            "network_dhcp_start_ex(bridge_name, cidr, FALSE, NULL, &local)", 1)
+        assert mutated_dhcp != dhcp, "boot convergence DNS mutation anchor missing"
+        dhcp_target.write_text(mutated_dhcp, encoding="utf-8")
+        rejected = run(fixture)
+        assert rejected.returncode == 1, rejected.stdout
+        assert "DNS를 켠 DHCP 기동을 하지 않음" in rejected.stdout, rejected.stdout
+
+        dhcp_target.write_text(dhcp, encoding="utf-8")
         mutated_reconcile = bootstrap.replace(
             "if (!network_firewall_reconcile(&gfw_err)) {", "if (FALSE) {", 1)
         assert mutated_reconcile != bootstrap, "bootstrap reconcile mutation anchor missing"

@@ -37,3 +37,5 @@ gboolean pcv_network_qos_rules_save(const gchar *iface, const gchar *direction,
                                            
    
 void pcv_network_qos_rules_remove(const gchar *iface, const gchar *direction);
+
+gboolean pcv_network_qos_rules_has(const gchar *iface, const gchar *direction);

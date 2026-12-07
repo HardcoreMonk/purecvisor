@@ -972,6 +972,11 @@ hoverCard.className = 'hover-card';
 hoverCard.id = 'hover-card';
 document.body.appendChild(hoverCard);
 
+function _hoverCpuText(vm) {
+  var cpu = PCV.vm && PCV.vm.listCpu ? PCV.vm.listCpu(vm) : vm.live_cpu_pct;
+  return typeof cpu === 'number' && cpu >= 0 ? cpu.toFixed(1) + '%' : '—';
+}
+
 function showHoverCard(e, vm) {
   clearTimeout(hoverCardTimeout);
   hoverCardTimeout = setTimeout(() => {
@@ -992,7 +997,7 @@ function showHoverCard(e, vm) {
       mk('span', { class: 'hc-v' }, (vm.memory_mb || '-') + ' MB')));
     hoverCard.appendChild(mk('div', { class: 'hover-card-row' },
       mk('span', { class: 'hc-k' }, 'CPU'),
-      mk('span', { class: 'hc-v' }, (vm.live_cpu_pct || 0).toFixed(1) + '%')));
+      mk('span', { class: 'hc-v' }, _hoverCpuText(vm))));
     hoverCard.style.left = (e.clientX + 16) + 'px';
     hoverCard.style.top = (e.clientY - 10) + 'px';
     hoverCard.classList.add('visible');

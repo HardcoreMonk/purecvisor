@@ -108,6 +108,7 @@ DYNAMIC_AUDIT_METHODS = {
     "network.delete",
     "network.list",
     "security.action.approve",
+    "storage.pool.destroy",
     "storage.pool.list",
     "storage.zvol.create",
     "storage.zvol.delete",
@@ -243,7 +244,8 @@ LATE_RESPONSE_CALLBACKS = {
     "src/modules/dispatcher/handler_backup.c": {"_snapshot_verify_done": ["backup.snapshot.verify"]},
     "src/modules/dispatcher/handler_jobs.c": {"_dlq_retry_done": ["webhook.dlq.retry"]},
 
-    "src/modules/dispatcher/handler_storage.c": {"_zvol_op_done": ["storage.zvol.create", "storage.zvol.delete"]},
+    "src/modules/dispatcher/handler_storage.c": {"_zvol_op_done": ["storage.zvol.create", "storage.zvol.delete"],
+                                               "_pool_destroy_done": ["storage.pool.destroy"]},
     "src/modules/dispatcher/handler_container.c": {
         "_on_exec_done": ["container.exec"],
         "_on_snap_create_done": ["container.snapshot.create"],

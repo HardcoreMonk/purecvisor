@@ -109,10 +109,16 @@ pcv_bootstrap_init_runtime_network(void)
                                                           
                                                        
     GError *physical_err = NULL;
-    if (!pcv_network_reconcile_physical_bridges(&physical_err)) {
+    gchar *physical_warn = NULL;
+    if (!pcv_network_reconcile_physical_bridges(&physical_warn, &physical_err)) {
         g_warning("[init] physical bridge reconcile fail-closed: %s",
                   physical_err ? physical_err->message : "unknown");
         g_clear_error(&physical_err);
+    }
+
+    if (physical_warn) {
+        g_warning("[init] physical bridge reconcile warning (ports left attached): %s", physical_warn);
+        g_free(physical_warn);
     }
 
                      
@@ -184,7 +190,7 @@ pcv_bootstrap_init_runtime_network(void)
                                                           
                                                                     
                                                                           
-            if (network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err)) {
+            if (network_dhcp_converge_on_boot(def_br, def_cidr, &net_err)) {
                 g_message("[init] default network DHCP+DNS converged on '%s'", def_br);
             } else {
                 g_warning("[init] default DHCP convergence failed: %s",

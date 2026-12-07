@@ -210,7 +210,7 @@ gboolean pcv_validate_is_uuid_like(const gchar *s) {
 
                                                                                   
 gboolean pcv_validate_new_vm_name(const gchar *name) {
-    return pcv_validate_vm_name(name) && !pcv_validate_is_uuid_like(name);
+    return pcv_validate_vm_name(name) && name[0] != '-' && !pcv_validate_is_uuid_like(name);
 }
 
                                                                                              
@@ -1326,7 +1326,7 @@ gboolean pcv_validate_iface_name(const gchar *name) {
     if (len > PCV_MAX_IFACE_NAME) return FALSE;
 
                                                  
-    if (name[0] == '-') return FALSE;
+    if (name[0] == '-' || !strcmp(name, ".") || !strcmp(name, "..")) return FALSE;
 
     for (const gchar *p = name; *p; p++) {
         gchar c = *p;

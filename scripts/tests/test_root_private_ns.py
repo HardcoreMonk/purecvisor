@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 
 import os
+import signal
+import time
 import re
 import shutil
 import subprocess
@@ -43,8 +45,9 @@ def cover_problems(wrapper_text: str) -> list[str]:
                    "mount -t bpf bpf /sys/fs/bpf", "mkdir -p /run/libvirt/qemu || exit 97"):
         if needle not in text:
             problems.append(f"없음: {needle}")
-    if text.count("exit 97") < 3 or 'exec "$@"' not in text or text.rindex("exit 97") > text.index('exec "$@"'):
-        problems.append("덮기·bpffs 실패 분기(exit 97)가 실행(exec) 앞에 다 있지 않다")
+    run = 'exec /usr/bin/python3 -I -c "$PCV_NS_SUPERVISOR" /usr/bin/prlimit --core=1:1 "$@"'
+    if text.count("exit 97") < 3 or run not in text or text.rindex("exit 97") > text.index(run):
+        problems.append("덮기·bpffs 실패 분기(exit 97)가 실행(감시 프로세스 + core 한도 1) 앞에 다 있지 않다")
     return problems
 
 def make_test_recipe(makefile_text: str) -> str:
@@ -168,6 +171,58 @@ class WrapperBehavior(unittest.TestCase):
         self.assertEqual(result.returncode, 2)
         self.assertEqual(self.box.calls(), [])
 
+    def signal_death_status(self, script: Path) -> int:
+        victim = Box.tool(self.box.tmp / "victim", "#!/bin/bash\nkill -TERM $$\nsleep 5\n")
+        return self.run_wrapper(script, str(victim)).returncode
+
+    def test_signal_death_of_the_command_is_reported_as_an_exit_status(self) -> None:
+
+        self.assertEqual(self.signal_death_status(WRAPPER), 143)
+
+    def test_counterfactual_exec_of_the_command_is_red(self) -> None:
+        script = self.mutated('exec /usr/bin/python3 -I -c "$PCV_NS_SUPERVISOR" /usr/bin/prlimit --core=1:1 "$@"', 'exec "$@"')
+        self.assertEqual(self.signal_death_status(script), -15)
+
+    def forwarded_signal_problems(self, script: Path) -> list[str]:
+
+        pidfile = self.box.tmp / "sleeper.pid"
+        pidfile.unlink(missing_ok=True)
+        sleeper = Box.tool(self.box.tmp / "sleeper", f"#!/bin/bash\necho $$ >{pidfile}.tmp\nmv {pidfile}.tmp {pidfile}\nexec sleep 20\n")
+        process = subprocess.Popen(["bash", str(script), str(sleeper)], cwd=self.box.tmp, env=self.box.env,
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        problems = []
+        for _ in range(200):
+            if pidfile.exists():
+                break
+            time.sleep(0.05)
+        child = int(pidfile.read_text())
+        process.send_signal(signal.SIGTERM)
+        try:
+            status = process.wait(timeout=5)
+            if status != 143:
+                problems.append(f"종료 코드 {status}")
+        except subprocess.TimeoutExpired:
+            problems.append("SIGTERM 뒤 5초 안에 끝나지 않는다")
+            process.kill()
+            process.wait()
+        time.sleep(0.2)
+        if Path(f"/proc/{child}").exists() and "sleep" in Path(f"/proc/{child}/cmdline").read_text(errors="replace"):
+            problems.append("명령이 고아로 남았다")
+            os.kill(child, signal.SIGKILL)
+        return problems
+
+    def test_signal_sent_to_the_wrapper_reaches_the_command(self) -> None:
+        self.assertEqual(self.forwarded_signal_problems(WRAPPER), [])
+
+    def test_counterfactual_signal_not_forwarded_is_red(self) -> None:
+        script = self.mutated("    else:\n        child.send_signal(number)\n", "    else:\n        pass\n")
+        self.assertNotEqual(self.forwarded_signal_problems(script), [])
+
+    def test_command_runs_with_the_no_pipe_core_limit(self) -> None:
+        reader = Box.tool(self.box.tmp / "limits", "#!/bin/bash\ngrep 'core file' /proc/self/limits\n")
+        result = self.run_wrapper(WRAPPER, str(reader))
+        self.assertEqual(result.stdout.split()[4:6], ["1", "1"], result.stdout + result.stderr)
+
     def test_counterfactual_cover_failure_ignored_is_red(self) -> None:
         script = self.mutated('mount -t tmpfs tmpfs "$p" || { echo "[root-ns] cover failed: $p" >&2; exit 97; }',
                               'mount -t tmpfs tmpfs "$p" || true')
@@ -240,6 +295,50 @@ class MakeTestRecipe(unittest.TestCase):
         self.assertIn("맨 sudo 실행이 있다", problems)
         self.assertIn("운영 경로 덮기 없이 시험을 실행했다", problems)
         self.assertIn("덮기 실패 뒤에도 시험을 실행했다", problems)
+
+
+OTHER_ROOT_TARGETS = ("test-auto", "test-tap", "memcheck", "coverage")
+WRAPPER_CALL = "bash scripts/run_root_in_private_ns.sh "
+SHARDED = ROOT / "scripts" / "memcheck_sharded.sh"
+
+def target_recipe(makefile_text: str, target: str) -> str:
+    match = re.search(rf"(?m)^{re.escape(target)}:(?!=)[^\n]*\n(?P<recipe>(?:\t[^\n]*\n)+)", makefile_text)
+    return match["recipe"] if match else ""
+
+def other_target_problems(makefile_text: str, sharded_text: str) -> list[str]:
+    problems = []
+    for target in OTHER_ROOT_TARGETS:
+
+        commands = [line for line in target_recipe(makefile_text, target).splitlines() if "echo " not in line]
+        body = "\n".join(commands)
+        if WRAPPER_CALL not in body:
+            problems.append(f"{target}: root 단계가 공용 래퍼를 거치지 않는다")
+        if re.search(r"\bsudo\b", body):
+            problems.append(f"{target}: 맨 sudo 가 있다")
+    code = code_text(sharded_text)
+    if 'bash "$ROOT_NS" env TMPDIR="$tmp"' not in code:
+        problems.append("memcheck-sharded: 단위 실행이 공용 래퍼를 거치지 않는다")
+    if re.search(r"\bsudo env\b", code):
+        problems.append("memcheck-sharded: 맨 sudo 실행이 있다")
+    return problems
+
+class OtherRootTargets(unittest.TestCase):
+    def test_other_root_targets_go_through_wrapper(self) -> None:
+        self.assertEqual(other_target_problems(MAKEFILE.read_text(encoding="utf-8"),
+                                               SHARDED.read_text(encoding="utf-8")), [])
+
+    def test_counterfactual_each_bare_sudo_is_red(self) -> None:
+        makefile = MAKEFILE.read_text(encoding="utf-8")
+        sharded = SHARDED.read_text(encoding="utf-8")
+        for target in OTHER_ROOT_TARGETS:
+            with self.subTest(target=target):
+                recipe = target_recipe(makefile, target)
+                bare = makefile.replace(recipe, recipe.replace(WRAPPER_CALL, "sudo "))
+                self.assertNotEqual(bare, makefile)
+                self.assertIn(f"{target}: 맨 sudo 가 있다", other_target_problems(bare, sharded))
+        bare = sharded.replace('bash "$ROOT_NS" env TMPDIR="$tmp"', 'sudo env TMPDIR="$tmp"')
+        self.assertNotEqual(bare, sharded)
+        self.assertIn("memcheck-sharded: 맨 sudo 실행이 있다", other_target_problems(makefile, bare))
 
 if __name__ == "__main__":
     unittest.main()

@@ -83,11 +83,10 @@
 #include "../../utils/pcv_worker_pool.h"                              
 #include "security_group.h"
 #include "security_group_nft.h"
+#include "security_group_events.h"
 #include "tenant_overlay.h"                                                 
 #include "vm_iface.h"
 #include "vm_vnet_cache.h"
-#include "../security/security_event.h"
-#include "../security/security_store.h"
 #include "../audit/pcv_audit.h"                                 
 
                                                                    
@@ -281,6 +280,7 @@ static void _sg_db_init(void) {
     if (rc != SQLITE_OK) {
                                                               
         PCV_LOG_WARN("SG", "Cannot open SG database %s: %s", SG_DB_PATH, sqlite3_errmsg(g_sg_db));
+        sqlite3_close(g_sg_db);
         g_sg_db = nullptr;
         return;
     }
@@ -549,14 +549,18 @@ _rule_view_free(GPtrArray *view)
                                                   
                                   
 static gboolean
-_rebuild_dispatch_ex(const gchar *prefix, GError **error)
+_rebuild_dispatch_locked(const gchar *prefix, GError **error)
 {
                             
                                                                          
                                
                                                          
                                                               
-    g_mutex_lock(&g_sg_dispatch_mu);                                
+    if (pcv_security_group_state_unknown()) {
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED,
+                            "security group state was not loaded from the database; nftables left untouched");
+        return FALSE;
+    }
     g_mutex_lock(&g_sg_mu);                                             
     _ensure_init();
                                                                   
@@ -642,6 +646,14 @@ _rebuild_dispatch_ex(const gchar *prefix, GError **error)
     g_ptr_array_unref(bindings);
     g_hash_table_destroy(vm_map);                               
     g_hash_table_destroy(egress_groups);
+    return ok;
+}
+
+static gboolean
+_rebuild_dispatch_ex(const gchar *prefix, GError **error)
+{
+    g_mutex_lock(&g_sg_dispatch_mu);
+    gboolean ok = _rebuild_dispatch_locked(prefix, error);
     g_mutex_unlock(&g_sg_dispatch_mu);
     return ok;
 }
@@ -653,6 +665,43 @@ static gboolean
 _rebuild_dispatch(GError **error)
 {
     return _rebuild_dispatch_ex(NULL, error);
+}
+
+static void
+_nft_load_groups(const gchar *phase)
+{
+    g_mutex_lock(&g_sg_mu);
+    _ensure_init();
+    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
+    GPtrArray *views = g_ptr_array_new();
+    GHashTableIter it;
+    gpointer k, v;
+    g_hash_table_iter_init(&it, g_sg_map);
+    while (g_hash_table_iter_next(&it, &k, &v)) {
+        g_ptr_array_add(names, g_strdup((const gchar *)k));
+        g_ptr_array_add(views, _snapshot_rule_view((SecurityGroup *)v));
+    }
+    g_mutex_unlock(&g_sg_mu);
+
+    for (guint i = 0; i < names->len; i++) {
+        const gchar *name = g_ptr_array_index(names, i);
+        GError *error = nullptr;
+        g_autofree gchar *script = pcv_sg_nft_build_group_script(name, g_ptr_array_index(views, i));
+        if (!_nft_run_script(script, &error)) {
+            PCV_LOG_ERROR("SG", "%s: 그룹 '%s' 체인 적재 실패 — 이 그룹의 저장 규칙은 반영되지 않았다(규칙 제거 "
+                          "또는 nft 원인 시정): %s", phase, name, error ? error->message : "unknown");
+            g_clear_error(&error);
+            g_autofree gchar *stub = pcv_sg_nft_build_group_stub_script(name);
+            if (!_nft_run_script(stub, &error)) {
+                PCV_LOG_ERROR("SG", "%s: 그룹 '%s' 빈 체인도 만들지 못함: %s",
+                              phase, name, error ? error->message : "unknown");
+                g_clear_error(&error);
+            }
+        }
+        _rule_view_free(g_ptr_array_index(views, i));
+    }
+    g_ptr_array_unref(names);
+    g_ptr_array_unref(views);
 }
 
                                                                  
@@ -677,6 +726,10 @@ pcv_security_group_create(const gchar *name, const gchar *description)
                                                     
     if (!pcv_validate_bridge_name(name)) {
         PCV_LOG_WARN("SG", "Rejected security group create: invalid name '%s'", name);
+        return FALSE;
+    }
+    if (pcv_security_group_state_unknown()) {
+        PCV_LOG_WARN("SG", "Rejected create '%s': security group state was not loaded from the database", name);
         return FALSE;
     }
     _sg_db_init();                                                       
@@ -855,6 +908,19 @@ pcv_security_group_list(void)
 }
 
    
+static gboolean
+_sg_port_member(JsonObject *rule, const gchar *key, gint *out)
+{
+    JsonNode *node = json_object_get_member(rule, key);
+    *out = 0;
+    if (!node || JSON_NODE_HOLDS_NULL(node))
+        return TRUE;
+    if (!JSON_NODE_HOLDS_VALUE(node) || json_node_get_value_type(node) != G_TYPE_INT64)
+        return FALSE;
+    gint64 value = json_node_get_int(node);
+    *out = (gint)CLAMP(value, -1, 65536);
+    return value >= 0 && value <= 65535;
+}
                                              
   
                                                      
@@ -886,12 +952,9 @@ pcv_security_group_rule_add(const gchar *name, JsonObject *rule)
     const gchar *source = json_object_has_member(rule, "source")
         ? json_object_get_string_member(rule, "source") : "0.0.0.0/0";
                                                                             
-    gint port_start = json_object_has_member(rule, "port_start")
-        ? (gint)json_object_get_int_member(rule, "port_start")
-        : (json_object_has_member(rule, "port")
-            ? (gint)json_object_get_int_member(rule, "port") : 0);
-    gint port_end = json_object_has_member(rule, "port_end")
-        ? (gint)json_object_get_int_member(rule, "port_end") : 0;                               
+    gint port_start = 0, port_end = 0;
+    gboolean ports_ok = _sg_port_member(rule, json_object_has_member(rule, "port_start") ? "port_start" : "port",
+                                        &port_start) && _sg_port_member(rule, "port_end", &port_end);
 
                                                                  
     if (g_strcmp0(direction, "ingress") != 0 &&
@@ -913,19 +976,9 @@ pcv_security_group_rule_add(const gchar *name, JsonObject *rule)
         return FALSE;
     }
                                                      
-    if (port_start > 0 && !pcv_validate_port(port_start)) {
-        PCV_LOG_WARN("SG", "Rejected rule for '%s': invalid port_start %d",
-                     name, port_start);
-        return FALSE;
-    }
-    if (port_end > 0 && !pcv_validate_port(port_end)) {
-        PCV_LOG_WARN("SG", "Rejected rule for '%s': invalid port_end %d",
-                     name, port_end);
-        return FALSE;
-    }
-    if (port_start > 0 && port_end > 0 && port_end < port_start) {
-        PCV_LOG_WARN("SG", "Rejected rule for '%s': port_end %d < port_start %d",
-                     name, port_end, port_start);
+    if (!ports_ok || (port_end > 0 && (port_start == 0 || port_end < port_start))) {
+        PCV_LOG_WARN("SG", "Rejected rule for '%s': invalid ports (start %d, end %d%s)", name, port_start, port_end,
+                     ports_ok ? "" : ", not an integer in 0..65535");
         return FALSE;
     }
 
@@ -1246,58 +1299,6 @@ pcv_security_group_rule_remove(const gchar *name, gint64 rule_id)
                                                                 
                                    
                                                          
-static void
-_sg_set_evidence(gchar *dst, gsize dstsz, const gchar *ejstr)
-{
-    pcv_security_event_set_evidence(dst, dstsz, ejstr);                           
-}
-
-                                                        
-                                                              
-                                                                    
-                                                                         
-                                           
-                                                     
-                                                
-                                                          
-static void
-_emit_sg_restore_failure_event(gint group_count, const GError *err)
-{
-    (void)pcv_security_store_ensure_open();                                     
-
-    PcvSecurityEvent ev = {0};                               
-    ev.timestamp   = g_get_real_time() / G_USEC_PER_SEC;
-    ev.source      = PCV_SECURITY_SOURCE_PCV_AUDIT;
-    ev.type        = PCV_SECURITY_EVENT_AUDIT_PATTERN;
-    ev.severity    = PCV_SECURITY_SEVERITY_CRIT;
-    ev.confidence  = 100;
-    ev.target_kind = PCV_SECURITY_TARGET_HOST;
-    ev.status      = PCV_SECURITY_STATUS_OPEN;
-    g_strlcpy(ev.target, "host", sizeof(ev.target));
-    g_snprintf(ev.summary, sizeof(ev.summary),
-               "security group nft 테이블 복원 실패 — 바인딩된 %d개 그룹의 VM 이 부팅 시 미필터 상태",
-               group_count);
-    g_strlcpy(ev.recommended_action, "sg-resync", sizeof(ev.recommended_action));
-    JsonObject *ej = json_object_new();
-    json_object_set_string_member(ej, "error",
-        (err && err->message) ? err->message : "unknown");
-    JsonNode *ejroot = json_node_new(JSON_NODE_OBJECT);
-    json_node_take_object(ejroot, ej);
-    gchar *ejstr = json_to_string(ejroot, FALSE);
-    _sg_set_evidence(ev.evidence_json, sizeof ev.evidence_json, ejstr);
-    g_free(ejstr);
-    json_node_free(ejroot);
-    pcv_security_event_make_id(&ev, "sg");
-    GError *serr = nullptr;
-    if (!pcv_security_store_insert_event(&ev, &serr)) {
-        PCV_LOG_WARN("SG", "restore security_event 기록 실패: %s",
-                     serr ? serr->message : "unknown");
-        g_clear_error(&serr);
-    }
-}
-
-   
-                                                         
   
                                                    
                                                   
@@ -1312,16 +1313,24 @@ void
 pcv_security_group_restore(void)
 {
     _sg_db_init();
-    if (!g_sg_db) return;                                   
+    if (!g_sg_db) {
+        pcv_security_group_state_set_unknown(TRUE);
+        PCV_LOG_ERROR("SG", "restore: SG DB 를 열 수 없음 — nft 는 건드리지 않고 보안 그룹 변경을 거절한다. "
+                      "DB 를 고친 뒤 데몬을 재시작한다");
+        return;
+    }
 
     g_mutex_lock(&g_sg_mu);
     _ensure_init();
+    g_hash_table_remove_all(g_sg_map);
+    g_autofree gchar *load_error = NULL;
 
                                                               
     sqlite3_stmt *stmt = nullptr;
     if (sqlite3_prepare_v2(g_sg_db, "SELECT name, description FROM security_groups",
                        -1, &stmt, NULL) == SQLITE_OK && stmt) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
+        int rc;
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             const gchar *name = (const gchar *)sqlite3_column_text(stmt, 0);
             const gchar *desc = (const gchar *)sqlite3_column_text(stmt, 1);
             SecurityGroup *sg = g_new0(SecurityGroup, 1);
@@ -1331,7 +1340,10 @@ pcv_security_group_restore(void)
             sg->vm_bindings = g_ptr_array_new_with_free_func(g_free);
             g_hash_table_insert(g_sg_map, sg->name, sg);
         }
+        if (rc != SQLITE_DONE && !load_error) load_error = g_strdup(sqlite3_errmsg(g_sg_db));
         sqlite3_finalize(stmt);
+    } else {
+        if (!load_error) load_error = g_strdup(sqlite3_errmsg(g_sg_db));
     }
 
                                                     
@@ -1339,7 +1351,8 @@ pcv_security_group_restore(void)
     if (sqlite3_prepare_v2(g_sg_db,
         "SELECT id, group_name, direction, protocol, port_start, port_end, source FROM sg_rules",
         -1, &stmt, NULL) == SQLITE_OK && stmt) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
+        int rc;
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             gint64 id = sqlite3_column_int64(stmt, 0);
             const gchar *grp = (const gchar *)sqlite3_column_text(stmt, 1);
             SecurityGroup *sg = g_hash_table_lookup(g_sg_map, grp);
@@ -1353,24 +1366,38 @@ pcv_security_group_restore(void)
             r->source     = g_strdup((const gchar *)sqlite3_column_text(stmt, 6));
             g_ptr_array_add(sg->rules, r);
         }
+        if (rc != SQLITE_DONE && !load_error) load_error = g_strdup(sqlite3_errmsg(g_sg_db));
         sqlite3_finalize(stmt);
+    } else {
+        if (!load_error) load_error = g_strdup(sqlite3_errmsg(g_sg_db));
     }
 
                                                
     stmt = nullptr;
     if (sqlite3_prepare_v2(g_sg_db, "SELECT group_name, vm_name FROM sg_vm_bindings",
                        -1, &stmt, NULL) == SQLITE_OK && stmt) {
-        while (sqlite3_step(stmt) == SQLITE_ROW) {
+        int rc;
+        while ((rc = sqlite3_step(stmt)) == SQLITE_ROW) {
             const gchar *grp = (const gchar *)sqlite3_column_text(stmt, 0);
             const gchar *vm  = (const gchar *)sqlite3_column_text(stmt, 1);
             SecurityGroup *sg = g_hash_table_lookup(g_sg_map, grp);
             if (sg) g_ptr_array_add(sg->vm_bindings, g_strdup(vm));                        
         }
+        if (rc != SQLITE_DONE && !load_error) load_error = g_strdup(sqlite3_errmsg(g_sg_db));
         sqlite3_finalize(stmt);
+    } else {
+        if (!load_error) load_error = g_strdup(sqlite3_errmsg(g_sg_db));
     }
 
+    const gboolean loaded = !load_error;
+    pcv_security_group_state_set_unknown(!loaded);
     gint count = g_hash_table_size(g_sg_map);                         
     g_mutex_unlock(&g_sg_mu);
+    if (!loaded) {
+        PCV_LOG_ERROR("SG", "restore: SG DB 읽기 실패 — nft 는 건드리지 않고 보안 그룹 변경을 거절한다. "
+                      "DB 를 고친 뒤 데몬을 재시작한다: %s", load_error);
+        return;
+    }
 
                                                                          
     _nft_teardown_legacy();                                 
@@ -1384,40 +1411,13 @@ pcv_security_group_restore(void)
                                                                 
         PCV_LOG_INFO("SG", "Loaded %d security groups from DB (nft 미반영 — 위 ERROR 참조)", gc);
                                                                                        
-        _emit_sg_restore_failure_event(gc, error);
+        pcv_sg_emit_restore_failure_event(gc, error);
         g_clear_error(&error);
         return;                                                
     }
 
                                              
-                                                                    
-    g_mutex_lock(&g_sg_mu);
-    GPtrArray *names = g_ptr_array_new_with_free_func(g_free);
-    GPtrArray *views = g_ptr_array_new();
-    GHashTableIter it;
-    gpointer k, v;
-    g_hash_table_iter_init(&it, g_sg_map);
-    while (g_hash_table_iter_next(&it, &k, &v)) {
-        g_ptr_array_add(names, g_strdup((const gchar *)k));                              
-        g_ptr_array_add(views, _snapshot_rule_view((SecurityGroup *)v));                 
-    }
-    g_mutex_unlock(&g_sg_mu);
-
-                                                            
-    for (guint i = 0; i < names->len; i++) {
-        gchar *script = pcv_sg_nft_build_group_script(
-            g_ptr_array_index(names, i), g_ptr_array_index(views, i));
-        if (!_nft_run_script(script, &error)) {
-            PCV_LOG_ERROR("SG", "restore: 그룹 '%s' 체인 복원 실패: %s",
-                          (gchar *)g_ptr_array_index(names, i),
-                          error ? error->message : "unknown");
-            g_clear_error(&error);
-        }
-        g_free(script);
-        _rule_view_free(g_ptr_array_index(views, i));
-    }
-    g_ptr_array_unref(names);
-    g_ptr_array_unref(views);
+    _nft_load_groups("restore");
 
                                                          
     if (!_rebuild_dispatch(&error)) {
@@ -1517,9 +1517,11 @@ pcv_security_group_overlay_exclusion_audit(void)
 void
 pcv_security_group_resync_all(void)
 {
+    if (pcv_security_group_state_unknown()) return;
                                                       
     g_mutex_lock(&g_sg_mu);
     _ensure_init();
+    guint group_count = g_hash_table_size(g_sg_map);
     GHashTable *set = g_hash_table_new(g_str_hash, g_str_equal);                              
     GHashTableIter it;
     gpointer k, v;
@@ -1536,7 +1538,7 @@ pcv_security_group_resync_all(void)
     g_hash_table_destroy(set);
     g_mutex_unlock(&g_sg_mu);
 
-    if (vms->len == 0) {                       
+    if (group_count == 0) {
         g_ptr_array_unref(vms);
         return;
     }
@@ -1548,8 +1550,19 @@ pcv_security_group_resync_all(void)
             pcv_vm_vnet_cache_put(vm, ifaces);                                    
         g_ptr_array_unref(ifaces);
     }
+
     GError *error = nullptr;
-    if (!_rebuild_dispatch(&error)) {
+    g_mutex_lock(&g_sg_dispatch_mu);
+    if (_nft_ensure(&error)) {
+        _nft_load_groups("resync_all");
+    } else {
+        PCV_LOG_WARN("SG", "resync_all: pcv_sg 골격 적재 실패 (다음 주기 재시도): %s",
+                     error ? error->message : "unknown");
+        g_clear_error(&error);
+    }
+    gboolean ok = _rebuild_dispatch_locked(NULL, &error);
+    g_mutex_unlock(&g_sg_dispatch_mu);
+    if (!ok) {
         PCV_LOG_WARN("SG", "resync_all: dispatch 재생성 실패 (다음 주기 재시도): %s",
                      error ? error->message : "unknown");
         g_clear_error(&error);
@@ -1827,41 +1840,6 @@ pcv_security_group_unbind_vm_all(const gchar *vm)
 
                                                          
                                                       
-static void
-_emit_sg_sync_failure_event(const gchar *vm, const GError *err)
-{
-    PcvSecurityEvent ev = {0};                               
-    ev.timestamp   = g_get_real_time() / G_USEC_PER_SEC;
-    ev.source      = PCV_SECURITY_SOURCE_PCV_AUDIT;
-    ev.type        = PCV_SECURITY_EVENT_AUDIT_PATTERN;
-    ev.severity    = PCV_SECURITY_SEVERITY_CRIT;
-    ev.confidence  = 100;
-    ev.target_kind = PCV_SECURITY_TARGET_VM;
-    ev.status      = PCV_SECURITY_STATUS_OPEN;
-    g_strlcpy(ev.target, vm, sizeof(ev.target));
-    g_snprintf(ev.summary, sizeof(ev.summary),
-               "security group dispatch sync failed for VM '%s' (SG 미적용 상태)", vm);
-    g_strlcpy(ev.recommended_action, "sg-resync", sizeof(ev.recommended_action));
-    JsonObject *ej = json_object_new();
-    json_object_set_string_member(ej, "error",
-        (err && err->message) ? err->message : "unknown");
-    JsonNode *ejroot = json_node_new(JSON_NODE_OBJECT);
-    json_node_take_object(ejroot, ej);
-    gchar *ejstr = json_to_string(ejroot, FALSE);
-    _sg_set_evidence(ev.evidence_json, sizeof ev.evidence_json, ejstr);
-    g_free(ejstr);
-    json_node_free(ejroot);
-    pcv_security_event_make_id(&ev, "sg");
-    GError *serr = nullptr;
-    if (!pcv_security_store_insert_event(&ev, &serr)) {
-        PCV_LOG_WARN("SG", "security_event 기록 실패: %s",
-                     serr ? serr->message : "unknown");
-        g_clear_error(&serr);
-    }
-}
-
-                                              
-                                                          
                                          
                                                           
 static gboolean
@@ -1984,6 +1962,6 @@ pcv_security_group_sync_vm(const gchar *vm_name)
 
     PCV_LOG_ERROR("SG", "sync_vm '%s' 실패 (재시도 포함) — SG 미적용 상태: %s",
                   vm_name, error ? error->message : "unknown");
-    _emit_sg_sync_failure_event(vm_name, error);
+    pcv_sg_emit_sync_failure_event(vm_name, error);
     g_clear_error(&error);
 }

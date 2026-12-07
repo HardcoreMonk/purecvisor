@@ -18,6 +18,8 @@
 
 #include "modules/auth/pcv_rbac.h"
 #include "api/rest_server.h"
+#include "api/rest_internal.h"
+#include <libsoup/soup.h>
 #include "modules/dispatcher/dispatcher_shared.h"
 #include "modules/dispatcher/handler_auth.h"
 #include "modules/dispatcher/rpc_completion.h"
@@ -34,6 +36,8 @@ const gchar *pcv_test_audit_target_at(gint row);
 const gchar *pcv_test_audit_result_at(gint row);
 const gchar *pcv_test_audit_source_at(gint row);
 const gchar *pcv_test_last_uds_response(void);
+const gchar *pcv_test_vnc_closes(void);
+void pcv_test_vnc_closes_reset(void (*observer)(void));
 
 static gchar *g_dir;
 static gchar *g_db;
@@ -336,6 +340,234 @@ test_d2_role_set_self_denied_one_row(void)
 
                                                                          
                                 
+static gchar *g_seen_at_close;
+static void see_bob_role(void)
+{ g_free(g_seen_at_close); g_seen_at_close = raw_text("SELECT role FROM users WHERE username='bob'"); }
+static void see_jti_revoked(void)
+{ g_free(g_seen_at_close); g_seen_at_close = g_strdup(pcv_jwt_blacklist_check("0123456789abcdef") ? "revoked" : "live"); }
+static void see_bob_live_sessions(void)
+{ g_free(g_seen_at_close); g_seen_at_close = raw_text("SELECT COUNT(*) FROM sessions WHERE username='bob' AND revoked=0"); }
+
+static void
+test_m1_role_set_closes_vnc_after_commit(void)
+{
+    sc_setup();
+    call_create("alice", "bob");
+    scope_end();
+    pcv_test_vnc_closes_reset(see_bob_role);
+    call_role_set("alice", "alice", "bob", "operator");
+    scope_end();
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "above:bob:1;");
+    g_assert_cmpstr(g_seen_at_close, ==, "1");
+
+    pcv_test_vnc_closes_reset(NULL);
+    call_role_set("alice", "alice", "nobody", "viewer");
+    scope_end();
+    call_role_set("bob", "bob", "bob", "viewer");
+    scope_end();
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "");
+    g_clear_pointer(&g_seen_at_close, g_free);
+    sc_teardown();
+}
+
+static void
+test_m1_session_revoke_closes_that_token_after_blacklist(void)
+{
+    sc_setup();
+    JsonObject *p = json_object_new();
+    json_object_set_string_member(p, "jti", "0123456789abcdef");
+    pcv_test_vnc_closes_reset(see_jti_revoked);
+    scope_begin("auth.session.revoke", "alice");
+    handle_session_revoke(p, "1", NULL, NULL);
+    scope_end();
+    json_object_unref(p);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "token:0123456789abcdef;");
+    g_assert_cmpstr(g_seen_at_close, ==, "revoked");
+    pcv_test_vnc_closes_reset(NULL);
+    g_clear_pointer(&g_seen_at_close, g_free);
+    sc_teardown();
+}
+
+static void
+test_m1_user_sessions_revoke_closes_after_store(void)
+{
+    sc_setup();
+    call_create("alice", "bob");
+    scope_end();
+    g_autofree gchar *refresh = NULL;
+    g_autofree gchar *access = pcv_rbac_authenticate_v2("bob", "Sec-Consistency-Pw-73!", &refresh, NULL);
+    g_assert_nonnull(access);
+    JsonObject *p = json_object_new();
+    json_object_set_string_member(p, "username", "bob");
+    pcv_test_vnc_closes_reset(see_bob_live_sessions);
+    scope_begin("auth.user.sessions.revoke", "alice");
+    handle_user_sessions_revoke(p, "1", NULL, NULL);
+    scope_end();
+    json_object_unref(p);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "sessions:bob;");
+    g_assert_cmpstr(g_seen_at_close, ==, "0");
+    pcv_test_vnc_closes_reset(NULL);
+    g_clear_pointer(&g_seen_at_close, g_free);
+    sc_teardown();
+}
+
+static gchar *g_rest_jti;
+static GString *g_rest_seen;
+static void rest_see_state(void)
+{
+    g_autofree gchar *live = raw_text("SELECT COUNT(*) FROM sessions WHERE username='bob' AND revoked=0");
+    g_string_append_printf(g_rest_seen, "%s:%s;", live, pcv_jwt_blacklist_check(g_rest_jti) ? "revoked" : "live");
+}
+static void
+rest_serve(SoupServer *server, SoupServerMessage *msg, const char *path, GHashTable *query, gpointer data)
+{
+    (void)server; (void)query; (void)data;
+    PcvRestRequest rq = { .msg = msg, .path = path, .method = soup_server_message_get_method(msg), .request_client_ip = "192.0.2.10" };
+    PcvRestStep step = pcv_rest_auth_logout(&rq);
+    if (step == PCV_REST_STEP_NEXT) step = pcv_rest_auth_password(&rq);
+    g_assert_cmpint(step, ==, PCV_REST_STEP_CLEANUP);
+}
+typedef struct { GBytes *reply; gboolean done; } RestReply;
+static void rest_done(GObject *session, GAsyncResult *result, gpointer data)
+{
+    RestReply *reply = data; GError *error = NULL;
+    reply->reply = soup_session_send_and_read_finish(SOUP_SESSION(session), result, &error);
+    g_assert_no_error(error);
+    reply->done = TRUE;
+}
+static gboolean rest_wake(gpointer data) { (void)data; return G_SOURCE_CONTINUE; }
+static guint
+rest_post(const gchar *path, const gchar *access, const gchar *body)
+{
+    GMainContext *context = g_main_context_new();
+    g_main_context_push_thread_default(context);
+    SoupServer *server = soup_server_new(NULL, NULL);
+    soup_server_add_handler(server, NULL, rest_serve, NULL, NULL);
+    g_assert_true(soup_server_listen_local(server, 0, SOUP_SERVER_LISTEN_IPV4_ONLY, NULL));
+    GSList *uris = soup_server_get_uris(server);
+    g_autofree gchar *url = g_strdup_printf("http://127.0.0.1:%d%s", g_uri_get_port(uris->data), path);
+    g_slist_free_full(uris, (GDestroyNotify)g_uri_unref);
+    SoupSession *session = soup_session_new();
+    g_object_set(session, "proxy-resolver", NULL, NULL);
+    SoupMessage *msg = soup_message_new("POST", url);
+    if (access) {
+        g_autofree gchar *bearer = g_strdup_printf("Bearer %s", access);
+        soup_message_headers_append(soup_message_get_request_headers(msg), "Authorization", bearer);
+    }
+    g_autoptr(GBytes) bytes = g_bytes_new(body, strlen(body));
+    soup_message_set_request_body_from_bytes(msg, "application/json", bytes);
+    RestReply reply = {0};
+    soup_session_send_and_read_async(session, msg, G_PRIORITY_DEFAULT, NULL, rest_done, &reply);
+
+    GSource *wake = g_timeout_source_new_seconds(1);
+    g_source_set_callback(wake, rest_wake, NULL, NULL);
+    g_source_attach(wake, context);
+    gint64 until = g_get_monotonic_time() + 180 * G_USEC_PER_SEC;
+    while (!reply.done && g_get_monotonic_time() < until) g_main_context_iteration(context, TRUE);
+    g_source_destroy(wake); g_source_unref(wake);
+    g_assert_true(reply.done);
+    guint status = soup_message_get_status(msg);
+    g_clear_pointer(&reply.reply, g_bytes_unref);
+    g_object_unref(msg); soup_session_abort(session); g_object_unref(session);
+    soup_server_disconnect(server); g_object_unref(server);
+    while (g_main_context_iteration(context, FALSE)) { }
+    g_main_context_pop_thread_default(context); g_main_context_unref(context);
+    return status;
+}
+
+static void
+rest_login_bob(gchar **access, gchar **refresh)
+{
+    call_create("alice", "bob");
+    scope_end();
+    *access = pcv_rbac_authenticate_v2("bob", "Sec-Consistency-Pw-73!", refresh, NULL);
+    g_assert_nonnull(*access);
+    g_free(g_rest_jti); g_rest_jti = pcv_jwt_token_id(*access);
+    g_assert_nonnull(g_rest_jti);
+    if (!g_rest_seen) g_rest_seen = g_string_new(NULL);
+    g_string_truncate(g_rest_seen, 0);
+    pcv_test_vnc_closes_reset(rest_see_state);
+}
+static void
+rest_finish(void)
+{
+    pcv_test_vnc_closes_reset(NULL);
+    g_clear_pointer(&g_rest_jti, g_free);
+    sc_teardown();
+}
+
+static void
+test_m1_rest_logout_closes_that_token(void)
+{
+    sc_setup();
+    g_autofree gchar *access = NULL, *refresh = NULL;
+    rest_login_bob(&access, &refresh);
+    g_autofree gchar *body = g_strdup_printf("{\"refresh_token\":\"%s\"}", refresh);
+    g_assert_cmpuint(rest_post("/api/v1/auth/logout", access, body), ==, 200);
+    g_autofree gchar *expected = g_strdup_printf("token:%s;", g_rest_jti);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, expected);
+    g_assert_cmpstr(g_rest_seen->str, ==, "0:revoked;");
+    rest_finish();
+}
+
+static void
+test_m1_rest_logout_all_closes_that_user(void)
+{
+    sc_setup();
+    g_autofree gchar *access = NULL, *refresh = NULL;
+    rest_login_bob(&access, &refresh);
+    g_assert_cmpuint(rest_post("/api/v1/auth/logout/all", access, "{}"), ==, 200);
+    g_autofree gchar *expected = g_strdup_printf("sessions:bob;token:%s;", g_rest_jti);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, expected);
+    g_assert_cmpstr(g_rest_seen->str, ==, "0:live;0:revoked;");
+    rest_finish();
+}
+static void
+test_m1_rest_logout_all_by_refresh_only_closes_that_user(void)
+{
+    sc_setup();
+    g_autofree gchar *access = NULL, *refresh = NULL;
+    rest_login_bob(&access, &refresh);
+
+    g_autofree gchar *other_refresh = NULL;
+    g_autofree gchar *other_access = pcv_rbac_authenticate_v2("bob", "Sec-Consistency-Pw-73!", &other_refresh, NULL);
+    g_assert_nonnull(other_access);
+    g_autofree gchar *body = g_strdup_printf("{\"refresh_token\":\"%s\"}", refresh);
+    g_assert_cmpuint(rest_post("/api/v1/auth/logout/all", NULL, body), ==, 200);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "sessions:bob;");
+    g_assert_cmpstr(g_rest_seen->str, ==, "0:live;");
+    rest_finish();
+}
+
+static void
+test_m1_rest_logout_without_access_closes_nothing(void)
+{
+    sc_setup();
+    g_autofree gchar *access = NULL, *refresh = NULL;
+    rest_login_bob(&access, &refresh);
+    g_autofree gchar *body = g_strdup_printf("{\"refresh_token\":\"%s\"}", refresh);
+    g_assert_cmpuint(rest_post("/api/v1/auth/logout", NULL, body), ==, 200);
+    g_assert_cmpuint(rest_post("/api/v1/auth/logout/all", NULL, "{}"), ==, 401);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "");
+    rest_finish();
+}
+
+static void
+test_m1_rest_password_change_closes_that_user_after_commit(void)
+{
+    sc_setup();
+    g_autofree gchar *access = NULL, *refresh = NULL;
+    rest_login_bob(&access, &refresh);
+    g_assert_cmpuint(rest_post("/api/v1/auth/password", access,
+        "{\"old_password\":\"Wrong-Password-11!\",\"new_password\":\"Sec-Consistency-Pw-91!\"}"), ==, 401);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "");
+    g_assert_cmpuint(rest_post("/api/v1/auth/password", access,
+        "{\"old_password\":\"Sec-Consistency-Pw-73!\",\"new_password\":\"Sec-Consistency-Pw-91!\"}"), ==, 200);
+    g_assert_cmpstr(pcv_test_vnc_closes(), ==, "sessions:bob;");
+    g_assert_cmpstr(g_rest_seen->str, ==, "0:live;");
+    rest_finish();
+}
+
 static void
 test_d2_rbac_layer_writes_no_audit_row(void)
 {
@@ -513,5 +745,13 @@ test_sec_consistency_register(void)
     g_test_add_func("/sec_consistency/d2/rest_gate_denial_method_set", test_d2_rest_gate_denial_method_set);
     g_test_add_func("/sec_consistency/d3/invalid_refresh_actor_is_dash", test_d3_invalid_refresh_actor_is_dash);
     g_test_add_func("/sec_consistency/d8/redact_origin", test_d8_redact_origin);
+    g_test_add_func("/sec_consistency/m1/role_set_closes_vnc_after_commit", test_m1_role_set_closes_vnc_after_commit);
+    g_test_add_func("/sec_consistency/m1/session_revoke_closes_token", test_m1_session_revoke_closes_that_token_after_blacklist);
+    g_test_add_func("/sec_consistency/m1/user_sessions_revoke_closes_console", test_m1_user_sessions_revoke_closes_after_store);
+    g_test_add_func("/sec_consistency/m1/rest_logout_closes_token", test_m1_rest_logout_closes_that_token);
+    g_test_add_func("/sec_consistency/m1/rest_logout_all_closes_user", test_m1_rest_logout_all_closes_that_user);
+    g_test_add_func("/sec_consistency/m1/rest_logout_all_refresh_only", test_m1_rest_logout_all_by_refresh_only_closes_that_user);
+    g_test_add_func("/sec_consistency/m1/rest_logout_without_access", test_m1_rest_logout_without_access_closes_nothing);
+    g_test_add_func("/sec_consistency/m1/rest_password_change_closes_user", test_m1_rest_password_change_closes_that_user_after_commit);
     g_test_add_func("/sec_consistency/d8/member_for_caller", test_d8_member_for_caller);
 }

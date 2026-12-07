@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 
+
 set -uo pipefail
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
@@ -79,6 +80,20 @@ else
     AUDIT_DB="$STATE/var-lib/pcv_audit.db"
     SOCK="$STATE/var-lib/daemon.sock"
     FLAG="$STATE/etc/vpc-reconcile.skip"
+
+    FAKE_BIN="$STATE/fakebin"
+    FAKE_TARGET="/tmp/pcv-fake-$(basename "$STATE")"
+    mkdir -p "$FAKE_BIN"
+    cat > "$FAKE_BIN/dnsmasq" <<'FAKE'
+#!/bin/sh
+conf=""
+for a in "$@"; do case "$a" in --conf-file=*) conf="${a#--conf-file=}" ;; esac; done
+pf="$(sed -n 's/^pid-file=//p' "$conf" 2>/dev/null | head -1)"
+( while :; do sleep 3600; done ) </dev/null >/dev/null 2>&1 &
+[ -n "$pf" ] && echo $! > "$pf"
+exit 0
+FAKE
+    chmod 755 "$FAKE_BIN/dnsmasq"
 fi
 
 kill_daemon() {
@@ -167,6 +182,14 @@ cleanup() {
         fi
     else
         kill_daemon
+
+        for _fp in $(pgrep -f -- "$FAKE_TARGET/dnsmasq" 2>/dev/null); do kill -9 "$_fp" 2>/dev/null || true; done
+        sleep 0.5
+        if [ -n "$(pgrep -f -- "$FAKE_TARGET/dnsmasq" 2>/dev/null)" ]; then
+            echo -e "${RED}[FAIL]${NC} cleanup: 이 실행의 가짜 dnsmasq 프로세스가 남았다 — pgrep -af $FAKE_TARGET"; CLEANUP_RESIDUE=1
+        else
+            echo -e "${GREEN}[PASS]${NC} cleanup: 가짜 dnsmasq 프로세스 0"
+        fi
         [ -n "$STATE" ] && rm -rf "$STATE" 2>/dev/null
     fi
     if [ "$CLEANUP_RESIDUE" = "1" ] && [ "$rc" = "0" ]; then rc=1; fi
@@ -218,6 +241,8 @@ boot() {
         "${PCV_ISO_BWRAP_ARGS[@]}" \
         --bind "$STATE/var-lib" /var/lib/purecvisor \
         --bind "$STATE/etc" /etc/purecvisor \
+        --ro-bind "$FAKE_BIN" "$FAKE_TARGET" \
+        --setenv PATH "$FAKE_TARGET:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" \
         --setenv PCV_LIBVIRT_URI test:///default \
         --chdir / \
         "$DAEMON_BIN" > "$STATE/daemon.log" 2>&1 < /dev/null &
@@ -464,7 +489,6 @@ subnet_count() {
 }
 
 check_4() {
-    if [ "$LIVE" = "0" ]; then skip_live "#4 자동 원복·confirm 유지·재confirm -32005 (Job 완료 필요)"; return; fi
     local since r sid left c
     since="$(max_id)"
     sid="$(admin_pending_subnet pcvg-a4a "$SUB_A4A")"
@@ -492,7 +516,6 @@ check_4() {
 }
 
 check_5() {
-    if [ "$LIVE" = "0" ]; then skip_live "#5 재시작 기동 원복 (Job 완료 필요)"; return; fi
     local since sid rc left c skipped
     since="$(max_id)"
     restart_daemon 120; rc=$?

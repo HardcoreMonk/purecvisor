@@ -417,23 +417,23 @@ def test_release_executes_only_canonical_v_semver_tag() -> None:
         assert result.returncode == 2
         assert not git_log.exists(), "version.h와 다른 tag가 생성 경로까지 도달함"
 
-        result = _run(RELEASE, "2.2.1", "--tag-onl", cwd=base, env=env)
+        result = _run(RELEASE, "2.2.2", "--tag-onl", cwd=base, env=env)
         assert result.returncode == 2
         assert not git_log.exists(), "option 오타가 full release 또는 tag 경로까지 도달함"
 
         dirty_env = env | {"PCV_GIT_DIRTY": "1"}
-        result = _run(RELEASE, "2.2.1", "--tag-only", cwd=base, env=dirty_env)
+        result = _run(RELEASE, "2.2.2", "--tag-only", cwd=base, env=dirty_env)
         assert result.returncode != 0
         assert "tag -l" not in git_log.read_text(encoding="utf-8")
         git_log.unlink()
 
-        result = _run(RELEASE, "2.2.1", "--tag-only", cwd=base, env=env)
+        result = _run(RELEASE, "2.2.2", "--tag-only", cwd=base, env=env)
         assert result.returncode == 0, result.stderr
         assert sentinel.read_text(encoding="utf-8") == "preserve\n"
         calls = git_log.read_text(encoding="utf-8")
-        assert "tag -l v2.2.1" in calls
-        assert "tag -s v2.2.1" in calls
-        assert "v2.2.1-single" not in calls
+        assert "tag -l v2.2.2" in calls
+        assert "tag -s v2.2.2" in calls
+        assert "v2.2.2-single" not in calls
         assert str(ROOT) in calls, "외부 CWD에서 그 저장소를 태깅함"
 
 
@@ -592,7 +592,11 @@ def test_run_auto_tests_dispatches_argv_without_eval() -> None:
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,
         )
         assert auto_dry.returncode == 0, auto_dry.stdout + auto_dry.stderr
-        assert "sudo ./test_runner -v -s /dpdk/bridge_delete/idempotent" in auto_dry.stdout
+        assert (
+            "bash scripts/run_root_in_private_ns.sh ./test_runner -v "
+            "-s /dpdk/bridge_delete/idempotent" in auto_dry.stdout
+        )
+        assert "sudo ./test_runner" not in auto_dry.stdout
         full_dry = subprocess.run(
             ["make", "-n", "test"], cwd=ROOT, text=True,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, check=False,

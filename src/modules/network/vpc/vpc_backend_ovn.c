@@ -541,6 +541,11 @@ pcv_vpc_ovn_sync_policy(JsonObject *vpc,
       
                                                                    
     g_return_val_if_fail(vpc && attachments, FALSE);
+
+    if (pcv_security_group_state_unknown()) {
+        g_set_error_literal(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE, PCV_VPC_SG_STATE_UNKNOWN_MESSAGE);
+        return FALSE;
+    }
     const gchar *vpc_id = json_object_get_string_member(vpc, "id");
     g_autofree gchar *digest = g_compute_checksum_for_string(
         G_CHECKSUM_SHA256, vpc_id, -1);
@@ -661,6 +666,10 @@ pcv_vpc_ovn_ensure_vpc(JsonObject *vpc, JsonObject *binding, GError **error)
       
                                                                  
     g_return_val_if_fail(vpc && binding, FALSE);
+    if (pcv_security_group_state_unknown()) {
+        g_set_error_literal(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE, PCV_VPC_SG_STATE_UNKNOWN_MESSAGE);
+        return FALSE;
+    }
     const gchar *id = json_object_get_string_member(vpc, "id");
     const gchar *lr = json_object_get_string_member(binding, "backend_ref");
     const gchar *host_ip = json_object_get_string_member(binding, "host_edge_ip");
@@ -825,13 +834,53 @@ pcv_vpc_ovn_ensure_attachment(JsonObject *vpc, JsonObject *subnet,
     const gchar *subnet_id = json_object_get_string_member(subnet, "id");
     const gchar *attachment_id = json_object_get_string_member(attachment, "id");
     const gchar *sw = json_object_get_string_member(subnet, "backend_ref");
+    const gchar *mac = json_object_get_string_member(attachment, "mac_address");
+    const gchar *ip = json_object_get_string_member(attachment, "ip_address");
     g_autofree gchar *lsp = pcv_vpc_ovn_port_name_from_id(attachment_id);
-    if (!_require_absent_or_owned("Logical_Switch_Port", lsp, vpc_id, error))
+    if (!pcv_ovn_is_available()) {
+        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO, "OVN not available");
         return FALSE;
-    if (!pcv_ovn_port_add(sw, lsp,
-            json_object_get_string_member(attachment, "mac_address"),
-            json_object_get_string_member(attachment, "ip_address"), error))
+    }
+    if (!pcv_ovn_valid_id(sw) || !pcv_ovn_valid_id(lsp) || !mac || !ip ||
+        !pcv_validate_mac(mac) || !pcv_validate_ip_literal(ip)) {
+        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_INVALID_ARGUMENT,
+                    "OVN attachment의 스위치·포트 이름이나 MAC·IP가 올바르지 않습니다");
         return FALSE;
+    }
+    g_autoptr(GError) inspect_error = NULL;
+    PcvOvnResourceOwnership ownership = _resource_ownership(
+        "Logical_Switch_Port", lsp, vpc_id, &inspect_error);
+    if (inspect_error) {
+        g_propagate_error(error, g_steal_pointer(&inspect_error));
+        return FALSE;
+    }
+    if (ownership == PCV_OVN_RESOURCE_FOREIGN) {
+        g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_CONFLICT,
+                    "Local VPC 소유가 아닌 OVN %s '%s'와 이름이 충돌합니다",
+                    "Logical_Switch_Port", lsp);
+        return FALSE;
+    }
+
+    g_autofree gchar *dhcp_filter = g_strdup_printf("external_ids:logical_switch=%s", sw);
+    const gchar *dhcp_find[] = { "ovn-nbctl", "--timeout=10", "--data=bare",
+        "--no-heading", "--columns=_uuid", "find", "DHCP_Options", dhcp_filter, NULL };
+    g_autofree gchar *dhcp_rows = NULL;
+    if (!_run_capture(dhcp_find, &dhcp_rows, error))
+        return FALSE;
+    g_auto(GStrv) dhcp_lines = g_strsplit(dhcp_rows ? dhcp_rows : "", "\n", -1);
+    const gchar *dhcp_uuid = NULL;
+    for (guint i = 0; dhcp_lines[i]; i++) {
+        const gchar *row = g_strstrip(dhcp_lines[i]);
+        if (!*row)
+            continue;
+        if (dhcp_uuid || !g_uuid_string_is_valid(row)) {
+            g_set_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_IO,
+                        "논리 스위치 '%s'의 DHCP 옵션 row가 하나가 아니거나 UUID가 아닙니다", sw);
+            return FALSE;
+        }
+        dhcp_uuid = row;
+    }
+    g_autofree gchar *addr = g_strdup_printf("%s %s", mac, ip);
     g_autofree gchar *digest = g_compute_checksum_for_string(G_CHECKSUM_SHA256, vpc_id, -1);
     g_autofree gchar *pg = g_strdup_printf("pcvv_pg_%.*s", 16, digest);
     g_autofree gchar *owner = _owner_arg("purecvisor-owner", "local-vpc");
@@ -840,13 +889,25 @@ pcv_vpc_ovn_ensure_attachment(JsonObject *vpc, JsonObject *subnet,
     g_autofree gchar *owner_attachment = _owner_arg("purecvisor-attachment-id", attachment_id);
                                                                   
                                                          
-                     
-    const gchar *tag[] = { "ovn-nbctl", "--timeout=10", "--wait=hv",
+    const gchar *create[] = { "ovn-nbctl", "--timeout=10", "--wait=hv",
+        "--", "lsp-add", sw, lsp,
+        "--", "lsp-set-addresses", lsp, addr,
+        "--", "lsp-set-port-security", lsp, addr,
         "--", "set", "Logical_Switch_Port", lsp,
         owner, owner_vpc, owner_subnet, owner_attachment,
         "--", "--id=@lsp", "get", "Logical_Switch_Port", lsp, "_uuid",
-        "--", "add", "Port_Group", pg, "ports", "@lsp", NULL };
-    return _run(tag, error);
+        "--", "add", "Port_Group", pg, "ports", "@lsp",
+        "--", "lsp-set-dhcpv4-options", lsp, dhcp_uuid, NULL };
+    const gchar *rewrite[] = { "ovn-nbctl", "--timeout=10", "--wait=hv",
+        "--", "--may-exist", "lsp-add", sw, lsp,
+        "--", "lsp-set-addresses", lsp, addr,
+        "--", "lsp-set-port-security", lsp, addr,
+        "--", "set", "Logical_Switch_Port", lsp,
+        owner, owner_vpc, owner_subnet, owner_attachment,
+        "--", "--id=@lsp", "get", "Logical_Switch_Port", lsp, "_uuid",
+        "--", "add", "Port_Group", pg, "ports", "@lsp",
+        "--", "lsp-set-dhcpv4-options", lsp, dhcp_uuid, NULL };
+    return _run(ownership == PCV_OVN_RESOURCE_OWNED ? rewrite : create, error);
 }
 
 gboolean

@@ -203,6 +203,7 @@ gchar *pcv_jwt_identity_nonce(const gchar *token_or_bearer);
                                               
                                                                          
                      
+gchar *pcv_jwt_token_id(const gchar *token_or_bearer);
   
                                                 
                                                     

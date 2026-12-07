@@ -32,6 +32,8 @@
 
 #include "../src/utils/pcv_spawn.h"
 #include "../src/modules/network/vm_vnet_cache.h"
+#include "../src/modules/security/security_event.h"
+#include "../src/modules/security/security_store.h"
 #include "test_host_isolation.h"
 #include <sqlite3.h>                                        
 
@@ -114,6 +116,34 @@ static void test_sg_reject_bad_group_name(void) {
 }
 
                                                                 
+static void test_sg_reject_ports_that_mean_all_ports(void) {
+    if (geteuid() != 0) {
+        g_test_skip("root(+netns) 필요 — 정상 입력의 수락을 함께 확인한다");
+        return;
+    }
+    _ensure_group();
+    const gchar *rejected[] = {
+        "{\"port_start\":0,\"port_end\":80}", "{\"port_end\":80}", "{\"port\":0,\"port_end\":80}",
+        "{\"port_start\":-1}", "{\"port\":-22}", "{\"port_start\":80,\"port_end\":-1}",
+        "{\"port_start\":4294967296}", "{\"port_start\":65536}", "{\"port_start\":80,\"port_end\":4294967376}",
+        "{\"port_start\":null,\"port_end\":80}", "{\"port_start\":\"80\"}", "{\"port_start\":80.5}",
+        "{\"port_start\":true}", "{\"port_start\":90,\"port_end\":80}", NULL };
+    const gchar *accepted[] = {
+        "{\"port_start\":0,\"port_end\":0}", "{}", "{\"port\":8080}", "{\"port_start\":1,\"port_end\":65535}",
+        "{\"port_start\":443,\"port_end\":443}",
+
+        "{\"port_start\":null,\"port_end\":null}", "{\"port_start\":80,\"port_end\":null}", NULL };
+    for (int pass = 0; pass < 2; pass++) {
+        for (const gchar **text = pass == 0 ? rejected : accepted; *text; text++) {
+            g_autoptr(JsonParser) parser = json_parser_new();
+            g_assert_true(json_parser_load_from_data(parser, *text, -1, NULL));
+            JsonObject *rule = json_node_get_object(json_parser_get_root(parser));
+            gboolean added = pcv_security_group_rule_add(SGV5_GROUP, rule);
+            if (added != (pass == 1))
+                g_error("%s: rule_add=%d", *text, added);
+        }
+    }
+}
 
                                                 
                                                                   
@@ -560,6 +590,210 @@ static void test_sg_db_file_mode_private(void) {
 
 
 
+extern void pcv_security_group_restore(void);
+extern void pcv_security_group_sync_vm(const gchar *vm_name);
+
+static gchar *_nft_list_sg(void) {
+    gchar *out = NULL;
+    const gchar *ls[] = {"nft", "list", "table", "bridge", "pcv_sg", NULL};
+    if (!pcv_spawn_sync(ls, &out, NULL, NULL)) {
+        g_free(out);
+        return g_strdup("");
+    }
+    return out;
+}
+
+static gchar *_nft_list_chain(const gchar *chain) {
+    gchar *out = NULL;
+    const gchar *ls[] = {"nft", "list", "chain", "bridge", "pcv_sg", chain, NULL};
+    if (!pcv_spawn_sync(ls, &out, NULL, NULL)) {
+        g_free(out);
+        return NULL;
+    }
+    return out;
+}
+
+static void _nft_drop_sg_table(void) {
+    const gchar *del[] = {"nft", "delete", "table", "bridge", "pcv_sg", NULL};
+    g_assert_true(pcv_spawn_sync(del, NULL, NULL, NULL));
+}
+
+static void _sg_db_aux_exec(const gchar *sql) {
+    const char *db_path = pcv_test_sg_db_path();
+    g_assert_true(g_str_has_prefix(db_path, pcv_test_host_root_dir()));
+    sqlite3 *aux = NULL;
+    g_assert_cmpint(sqlite3_open(db_path, &aux), ==, SQLITE_OK);
+    sqlite3_busy_timeout(aux, 5000);
+    g_assert_cmpint(sqlite3_exec(aux, sql, NULL, NULL, NULL), ==, SQLITE_OK);
+    sqlite3_close(aux);
+}
+
+static gint64 _rule_id_of(const gchar *group) {
+    const char *db_path = pcv_test_sg_db_path();
+    sqlite3 *aux = NULL;
+    sqlite3_stmt *st = NULL;
+    gint64 id = -1;
+    g_assert_cmpint(sqlite3_open(db_path, &aux), ==, SQLITE_OK);
+    g_assert_cmpint(sqlite3_prepare_v2(aux, "SELECT id FROM sg_rules WHERE group_name=?", -1, &st, NULL), ==, SQLITE_OK);
+    sqlite3_bind_text(st, 1, group, -1, SQLITE_STATIC);
+    if (sqlite3_step(st) == SQLITE_ROW)
+        id = sqlite3_column_int64(st, 0);
+    sqlite3_finalize(st);
+    sqlite3_close(aux);
+    return id;
+}
+
+static void _cache_vnet(const gchar *vm, const gchar *vnet) {
+    GPtrArray *a = g_ptr_array_new_with_free_func(g_free);
+    g_ptr_array_add(a, g_strdup(vnet));
+    pcv_vm_vnet_cache_put(vm, a);
+    g_ptr_array_unref(a);
+}
+
+static void _restore_fixture_setup(void) {
+    g_assert_true(pcv_security_group_create("sgrgood", "restore good"));
+    g_assert_true(pcv_security_group_create("sgrbad", "restore bad"));
+    JsonObject *g = _rule("ingress", "tcp", "10.61.0.0/24", 8061);
+    g_assert_true(pcv_security_group_rule_add("sgrgood", g));
+    json_object_unref(g);
+    JsonObject *b = _rule("ingress", "tcp", "10.62.0.0/24", 8062);
+    g_assert_true(pcv_security_group_rule_add("sgrbad", b));
+    json_object_unref(b);
+    g_assert_true(pcv_security_group_apply_to_vm("rst-good", "sgrgood"));
+    g_assert_true(pcv_security_group_apply_to_vm("rst-bad", "sgrbad"));
+    _cache_vnet("rst-good", "vnetGOOD");
+    _cache_vnet("rst-bad", "vnetBAD");
+    pcv_security_group_resync_all();
+}
+
+static void _restore_fixture_teardown(void) {
+    pcv_security_group_unbind_vm_all("rst-good");
+    pcv_security_group_unbind_vm_all("rst-bad");
+    pcv_vm_vnet_cache_evict("rst-good");
+    pcv_vm_vnet_cache_evict("rst-bad");
+    g_assert_true(pcv_security_group_delete("sgrgood"));
+    g_assert_true(pcv_security_group_delete("sgrbad"));
+}
+
+static void test_sg_restore_bad_group_blocks_only_that_group(void) {
+    if (geteuid() != 0) { g_test_skip("root(+netns) 필요"); return; }
+    _restore_fixture_setup();
+    gint64 bad_id = _rule_id_of("sgrbad");
+    g_assert_cmpint(bad_id, >, 0);
+    _sg_db_aux_exec("UPDATE sg_rules SET protocol='bogusproto' WHERE group_name='sgrbad';");
+    _nft_drop_sg_table();
+
+    pcv_security_group_restore();
+
+    g_autofree gchar *all = _nft_list_sg();
+    g_assert_nonnull(strstr(all, "oifname \"vnetGOOD\" jump sg-sgrgood-in"));
+    g_assert_nonnull(strstr(all, "oifname \"vnetGOOD\" drop"));
+    g_assert_nonnull(strstr(all, "oifname \"vnetBAD\" jump sg-sgrbad-in"));
+    g_assert_nonnull(strstr(all, "oifname \"vnetBAD\" drop"));
+    g_assert_nonnull(strstr(all, "10.61.0.0/24"));
+    g_autofree gchar *bad = _nft_list_chain("sg-sgrbad-in");
+    g_assert_nonnull(bad);
+    g_assert_null(strstr(bad, "accept"));
+
+    g_assert_true(pcv_security_group_rule_remove("sgrbad", bad_id));
+    JsonObject *fixed = _rule("ingress", "tcp", "10.63.0.0/24", 8063);
+    g_assert_true(pcv_security_group_rule_add("sgrbad", fixed));
+    json_object_unref(fixed);
+    g_autofree gchar *repaired = _nft_list_chain("sg-sgrbad-in");
+    g_assert_nonnull(strstr(repaired, "10.63.0.0/24"));
+    _restore_fixture_teardown();
+}
+
+static void test_sg_restore_keeps_live_rules_of_failed_group(void) {
+    if (geteuid() != 0) { g_test_skip("root(+netns) 필요"); return; }
+    _restore_fixture_setup();
+    gint64 bad_id = _rule_id_of("sgrbad");
+    _sg_db_aux_exec("UPDATE sg_rules SET protocol='bogusproto' WHERE group_name='sgrbad';");
+
+    pcv_security_group_restore();
+
+    g_autofree gchar *bad = _nft_list_chain("sg-sgrbad-in");
+    g_assert_nonnull(bad);
+    g_assert_nonnull(strstr(bad, "10.62.0.0/24"));
+    g_assert_true(pcv_security_group_rule_remove("sgrbad", bad_id));
+    _restore_fixture_teardown();
+}
+
+static void test_sg_resync_reloads_skeleton_and_groups(void) {
+    if (geteuid() != 0) { g_test_skip("root(+netns) 필요"); return; }
+    _restore_fixture_setup();
+    _nft_drop_sg_table();
+
+    pcv_security_group_resync_all();
+
+    g_autofree gchar *all = _nft_list_sg();
+    g_assert_nonnull(strstr(all, "ct state established,related accept"));
+    g_assert_nonnull(strstr(all, "10.61.0.0/24"));
+    g_assert_nonnull(strstr(all, "10.62.0.0/24"));
+    g_assert_nonnull(strstr(all, "oifname \"vnetGOOD\" drop"));
+    g_assert_nonnull(strstr(all, "oifname \"vnetBAD\" drop"));
+    _restore_fixture_teardown();
+}
+
+static void
+_collect_sg_log(const gchar *domain, GLogLevelFlags level, const gchar *message, gpointer data)
+{
+    (void)domain; (void)level;
+    g_string_append_printf((GString *)data, "%s\n", message);
+}
+
+static void test_sg_db_read_failure_leaves_nft_untouched(void) {
+    if (geteuid() != 0) { g_test_skip("root(+netns) 필요"); return; }
+    _restore_fixture_setup();
+    g_autofree gchar *before = _nft_list_sg();
+    g_assert_nonnull(strstr(before, "10.61.0.0/24"));
+    _sg_db_aux_exec("ALTER TABLE sg_rules RENAME TO sg_rules_hidden;");
+
+    g_autoptr(GString) logged = g_string_new(NULL);
+    guint handler = g_log_set_handler("SG", G_LOG_LEVEL_MASK, _collect_sg_log, logged);
+    pcv_security_group_restore();
+    g_log_remove_handler("SG", handler);
+    g_assert_nonnull(strstr(logged->str, "no such table: sg_rules"));
+    g_autofree gchar *after_restore = _nft_list_sg();
+    g_assert_cmpstr(after_restore, ==, before);
+
+    pcv_security_group_resync_all();
+    g_assert_false(pcv_security_group_create("sgrnew", "refused while state is not loaded"));
+    g_assert_false(pcv_security_group_apply_to_vm("rst-new", "sgrgood"));
+    JsonObject *extra = _rule("ingress", "tcp", "10.64.0.0/24", 8064);
+    g_assert_false(pcv_security_group_rule_add("sgrgood", extra));
+    json_object_unref(extra);
+    g_assert_false(pcv_security_group_detach_vm("rst-good", "sgrgood"));
+    g_assert_false(pcv_security_group_delete("sgrgood"));
+    pcv_security_group_unbind_vm_all("rst-bad");
+    g_assert_true(pcv_security_store_ensure_open());
+    pcv_security_group_sync_vm("rst-good");
+
+    JsonArray *events = pcv_security_store_list_events(0, 100, NULL, NULL, NULL);
+    gboolean advised_db = FALSE;
+    for (guint i = 0; events && i < json_array_get_length(events); i++) {
+        JsonObject *ev = json_array_get_object_element(events, i);
+        if (g_strcmp0(json_object_get_string_member_with_default(ev, "target", ""), "rst-good") == 0)
+            advised_db = strstr(json_object_get_string_member_with_default(ev, "recommended_action", ""),
+                                "fix SG DB") != NULL;
+    }
+    if (events) json_array_unref(events);
+    g_assert_true(advised_db);
+    g_autofree gchar *after_ops = _nft_list_sg();
+    g_assert_cmpstr(after_ops, ==, before);
+
+    _sg_db_aux_exec("ALTER TABLE sg_rules_hidden RENAME TO sg_rules;");
+    pcv_security_group_restore();
+    g_assert_true(pcv_security_group_vm_is_bound("rst-good"));
+    _cache_vnet("rst-good", "vnetGOOD");
+    pcv_security_group_resync_all();
+    g_autofree gchar *reloaded = _nft_list_sg();
+    g_assert_nonnull(strstr(reloaded, "10.61.0.0/24"));
+    g_assert_nonnull(strstr(reloaded, "oifname \"vnetGOOD\" drop"));
+    g_assert_null(strstr(reloaded, "10.64.0.0/24"));
+    _restore_fixture_teardown();
+}
+
 void test_security_group_register(void) {
     g_test_add_func("/security_group/reject_source_injection",   test_sg_reject_source_injection);
     g_test_add_func("/security_group/reject_protocol_injection", test_sg_reject_protocol_injection);
@@ -567,6 +801,7 @@ void test_security_group_register(void) {
     g_test_add_func("/security_group/reject_direction",          test_sg_reject_direction);
     g_test_add_func("/security_group/reject_bad_group_name",     test_sg_reject_bad_group_name);
     g_test_add_func("/security_group/accept_clean",              test_sg_accept_clean);
+    g_test_add_func("/security_group/reject_ports_that_mean_all_ports", test_sg_reject_ports_that_mean_all_ports);
     g_test_add_func("/security_group/nft_state_integration",     test_sg_nft_state_integration);
     g_test_add_func("/security_group/dispatch_reads_cache",      test_sg_dispatch_reads_cache);
     g_test_add_func("/security_group/apply_evicts_stale",        test_sg_apply_evicts_stale);
@@ -584,4 +819,12 @@ void test_security_group_register(void) {
     g_test_add_func("/security_group/unbind_all_noop",         test_unbind_all_noop_unbound);
     g_test_add_func("/security_group/unbind_all_removes_all",  test_unbind_all_removes_all_bindings);
     g_test_add_func("/security_group/db_file_mode_private",    test_sg_db_file_mode_private);
+    g_test_add_func("/security_group/restore/bad_group_blocks_only_that_group",
+                    test_sg_restore_bad_group_blocks_only_that_group);
+    g_test_add_func("/security_group/restore/keeps_live_rules_of_failed_group",
+                    test_sg_restore_keeps_live_rules_of_failed_group);
+    g_test_add_func("/security_group/restore/resync_reloads_skeleton_and_groups",
+                    test_sg_resync_reloads_skeleton_and_groups);
+    g_test_add_func("/security_group/restore/db_read_failure_leaves_nft_untouched",
+                    test_sg_db_read_failure_leaves_nft_untouched);
 }

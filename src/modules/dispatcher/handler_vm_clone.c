@@ -545,8 +545,7 @@ _vm_clone_thread(GTask *task, gpointer source_obj,
         snap_tag = g_strdup_printf("clone-%s", ctx->target);
         {
             gchar *snap_full = _vm_clone_source_snapshot(ctx, snap_tag);
-            const gchar *argv[] = {"zfs", "snapshot", snap_full, NULL};
-            gboolean ok = pcv_spawn_sync(argv, NULL, NULL, &err);
+            gboolean ok = pcv_zfs_snapshot_locked(snap_full, NULL, &err);
             g_free(snap_full);
             if (!ok) {
                 const gchar *err_msg = err ? err->message : "unknown";
@@ -873,6 +872,12 @@ void handle_vm_clone(JsonObject *params, const gchar *rpc_id,
     if (!pcv_validate_vm_name(source) || !pcv_validate_vm_name(clone_name)) {
         gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
             "Invalid VM name — must be [a-zA-Z0-9_-], 1-63 chars");
+        pure_uds_server_send_response(server, connection, e); g_free(e);
+        return;
+    }
+    if (clone_name[0] == '-') {
+        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
+            "VM name must not start with '-'");
         pure_uds_server_send_response(server, connection, e); g_free(e);
         return;
     }

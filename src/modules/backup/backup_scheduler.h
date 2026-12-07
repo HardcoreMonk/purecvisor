@@ -90,6 +90,8 @@
 #ifndef PCV_BACKUP_SCHEDULER_H
 #define PCV_BACKUP_SCHEDULER_H
 
+#define PCV_BACKUP_DIR_DEFAULT "/var/lib/purecvisor/backups"
+
 #include <glib.h>
 #include <json-glib/json-glib.h>
 

@@ -194,6 +194,17 @@ _msg(MsgKind k)
 }
 
 static void
+_publish_state(const gchar *state)
+{
+    static const gchar *const states[] = {"ok", "disabled", "degraded", "over_cap", "unavailable", NULL};
+    for (guint i = 0; states[i]; i++) {
+        gchar labels[64];
+        pcv_prom_labels_build(labels, sizeof labels, "state", states[i], NULL);
+        _prom_gauge("purecvisor_vm_config_history_store_state", labels, !g_strcmp0(states[i], state));
+    }
+}
+
+static void
 _set_state(const gchar *state)
 {
     static gint64 last_log_us;
@@ -212,12 +223,7 @@ _set_state(const gchar *state)
         g_strlcpy(last_logged, state, sizeof last_logged);
         last_log_us = now;
     }
-    static const gchar *const states[] = {"ok", "disabled", "degraded", "over_cap", "unavailable", NULL};
-    for (guint i = 0; states[i]; i++) {
-        gchar labels[64];
-        pcv_prom_labels_build(labels, sizeof labels, "state", states[i], NULL);
-        _prom_gauge("purecvisor_vm_config_history_store_state", labels, !g_strcmp0(states[i], state));
-    }
+    _publish_state(state);
 }
 
 static gboolean
@@ -734,6 +740,11 @@ _scan(Worker *w, const gchar *cause, gboolean first_boot, gint64 floor)
 static void
 _publish(Worker *w)
 {
+    g_mutex_lock(&g_mu);
+    g_autofree gchar *state = g_strdup(g_state_name);
+    g_mutex_unlock(&g_mu);
+    if (state)
+        _publish_state(state);
     PcvVmCfgStoreInfo info;
     if (w->store && pcv_vm_cfg_store_info(w->store, &info)) {
         _prom_gauge("purecvisor_vm_config_history_rows", "", (gdouble)info.rows);
@@ -828,6 +839,7 @@ _handle(Worker *w, Msg *m)
     }
     case M_READY:
         w->ready = TRUE;
+        _publish(w);
         break;
     case M_SYNC:
         g_ptr_array_add(w->syncs, m->sync);
@@ -986,6 +998,8 @@ static void
 _init_store(Worker *w)
 {
     GError *e = NULL;
+    if (w->cfg.wait_mainloop)
+        g_idle_add(_on_mainloop_ready, NULL);
     if (!w->cfg.enabled) {
         _set_state("disabled");
         gchar *kp = pcv_vm_cfg_store_key_path(w->cfg.db_path);
@@ -1019,8 +1033,6 @@ _init_store(Worker *w)
     w->rescan_cause = "startup";
     w->ready = !w->cfg.wait_mainloop;
     w->covered = !w->cfg.wait_coverage;
-    if (w->cfg.wait_mainloop)
-        g_idle_add(_on_mainloop_ready, NULL);
     gint64 now = _mono();
     w->next_heartbeat = now + (gint64)w->cfg.heartbeat_s * 1000;
     w->next_prune = now + 60000;

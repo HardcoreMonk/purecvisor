@@ -88,6 +88,21 @@ pcv_vpc_port_is_valid(gint port)
 }
 
 gchar *
+pcv_vpc_dnsmasq_base_config(const gchar *bridge, const gchar *pid_path, const gchar *lease_path,
+                            const gchar *range_start, const gchar *netmask, const gchar *gateway)
+{
+
+    return g_strdup_printf(
+        "bind-interfaces\ninterface=%s\nexcept-interface=lo\n"
+        "pid-file=%s\ndhcp-leasefile=%s\n"
+        "dhcp-range=%s,static,%s,12h\n"
+        "dhcp-authoritative\n"
+        "dhcp-option=option:router,%s\n"
+        "dhcp-option=option:dns-server,%s\n",
+        bridge, pid_path, lease_path, range_start, netmask, gateway, gateway);
+}
+
+gchar *
 pcv_vpc_dnsmasq_conf_arg(const gchar *conf_path)
 {
                                
@@ -197,8 +212,12 @@ pcv_vpc_libvirt_metadata_payload(const gchar *metadata_xml, GError **error)
 gchar *
 pcv_vpc_interface_xml(const gchar *mac_address,
                       const gchar *bridge_name,
-                      gint bridge_mtu)
+                      gint bridge_mtu,
+                      const gchar *ip_address)
 {
+    struct in_addr parsed;
+    if (!ip_address || inet_pton(AF_INET, ip_address, &parsed) != 1)
+        return NULL;
     g_return_val_if_fail(mac_address && *mac_address, NULL);
     g_return_val_if_fail(bridge_name && *bridge_name, NULL);
 
@@ -209,8 +228,9 @@ pcv_vpc_interface_xml(const gchar *mac_address,
         : g_strdup("");
     return g_strdup_printf(
         "<interface type='bridge'><mac address='%s'/><source bridge='%s'/>"
-        "<model type='virtio'/><driver name='vhost'/>%s</interface>",
-        safe_mac, safe_bridge, mtu_xml);
+        "<model type='virtio'/><driver name='vhost'/>%s"
+        "<filterref filter='" PCV_VPC_NIC_FILTER_NAME "'><parameter name='IP' value='%s'/></filterref></interface>",
+        safe_mac, safe_bridge, mtu_xml, ip_address);
 }
 
 gchar *

@@ -76,7 +76,7 @@ pcv_vm_iface_parse_domiflist(const gchar *out)
 GPtrArray *
 pcv_vm_iface_list(const gchar *vm_name)
 {
-    const gchar *argv[] = {"virsh", "domiflist", vm_name, NULL};                           
+    const gchar *argv[] = {"virsh", "domiflist", "--", vm_name, NULL};
     gchar *out = NULL;
                                                        
                                           

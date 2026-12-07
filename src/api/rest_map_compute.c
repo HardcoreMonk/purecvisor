@@ -303,8 +303,8 @@ pcv_rest_map_compute(PcvRestRequest *rq)
                 JsonObject *p = json_object_new();
                 json_object_set_string_member(p, "name", name);
                 if (body && json_object_has_member(body, "prefix"))
-                    json_object_set_string_member(p, "prefix",
-                        json_object_get_string_member(body, "prefix"));
+                    json_object_set_member(p, "prefix",
+                        json_node_copy(json_object_get_member(body, "prefix")));
                 if (body && json_object_has_member(body, "keep_recent"))
                     json_object_set_int_member(p, "keep_recent",
                         json_object_get_int_member(body, "keep_recent"));

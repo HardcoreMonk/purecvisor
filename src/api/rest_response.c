@@ -271,6 +271,27 @@ pcv_rest_rpc_over_uds(const gchar *rpc_json)
                                                                      
    
                      
+void
+pcv_rest_add_security_headers(SoupServerMessage *msg)
+{
+    SoupMessageHeaders *hdrs = soup_server_message_get_response_headers(msg);
+    soup_message_headers_replace(hdrs, "X-Content-Type-Options", "nosniff");
+
+    const PcvRestClientIdentity *identity =
+        pcv_rest_client_identity_get(msg);
+    if (pcv_rest_hsts_enabled ||
+        pcv_rest_client_identity_is_external_https(identity)) {
+        soup_message_headers_replace(hdrs, "Strict-Transport-Security",
+                                      "max-age=31536000; includeSubDomains");
+    }
+    soup_message_headers_replace(hdrs, "Content-Security-Policy", PCV_CSP_POLICY);
+    soup_message_headers_replace(hdrs, "X-Frame-Options", "SAMEORIGIN");
+    soup_message_headers_replace(hdrs, "X-XSS-Protection", "1; mode=block");
+    soup_message_headers_replace(hdrs, "Referrer-Policy",
+                                  "strict-origin-when-cross-origin");
+    soup_message_headers_replace(hdrs, "Permissions-Policy",
+                                  "camera=(), microphone=(), geolocation=()");
+}
   
                                               
                                                     
@@ -296,7 +317,8 @@ pcv_rest_send_json(SoupServerMessage *msg, guint status, const gchar *body)
     SoupMessageHeaders *hdrs = soup_server_message_get_response_headers(msg);
     soup_message_headers_replace(hdrs, "Content-Type",
                                   "application/json; charset=utf-8");
-    soup_message_headers_replace(hdrs, "X-Content-Type-Options", "nosniff");
+
+    pcv_rest_add_security_headers(msg);
 
                                                                        
                                                         
@@ -333,23 +355,6 @@ pcv_rest_send_json(SoupServerMessage *msg, guint status, const gchar *body)
                                                            
                                              
     soup_message_headers_replace(hdrs, "Connection", "close");
-                                                       
-                                                     
-                                                               
-    const PcvRestClientIdentity *identity =
-        pcv_rest_client_identity_get(msg);
-    if (pcv_rest_hsts_enabled ||
-        pcv_rest_client_identity_is_external_https(identity)) {
-        soup_message_headers_replace(hdrs, "Strict-Transport-Security",
-                                      "max-age=31536000; includeSubDomains");
-    }
-    soup_message_headers_replace(hdrs, "Content-Security-Policy", PCV_CSP_POLICY);
-    soup_message_headers_replace(hdrs, "X-Frame-Options", "SAMEORIGIN");
-    soup_message_headers_replace(hdrs, "X-XSS-Protection", "1; mode=block");
-    soup_message_headers_replace(hdrs, "Referrer-Policy",
-                                  "strict-origin-when-cross-origin");
-    soup_message_headers_replace(hdrs, "Permissions-Policy",
-                                  "camera=(), microphone=(), geolocation=()");
                                                           
     soup_message_headers_replace(hdrs, "Vary", "Accept-Encoding");
 

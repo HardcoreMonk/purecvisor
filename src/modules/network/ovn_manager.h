@@ -240,6 +240,8 @@ JsonObject *pcv_ovn_status(void);
 
                                                                    
                                                                  
+gboolean pcv_ovn_valid_id(const gchar *s);
+
 gboolean pcv_ovn_resource_is_local_vpc_owned(const gchar *table,
                                              const gchar *name,
                                              GError **error);

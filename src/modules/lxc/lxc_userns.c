@@ -845,6 +845,37 @@ pcv_lxc_config_mutex(void)
     return &mutex;
 }
 
+gchar *
+pcv_lxc_env_rewrite(const gchar *text, gconstpointer data, GError **error)
+{
+    (void)error;
+    const PcvLxcEnvEdit *e = data;
+    g_autofree gchar *prefix = g_strdup_printf("lxc.environment = %s=", e->key);
+    gchar **lines = g_strsplit(text ? text : "", "\n", -1);
+    GString *out = g_string_new(NULL);
+    gboolean removed = FALSE;
+    for (gint i = 0; lines[i]; i++) {
+        g_autofree gchar *trimmed = g_strstrip(g_strdup(lines[i]));
+        if (g_str_has_prefix(trimmed, prefix)) {
+            removed = TRUE;
+            continue;
+        }
+        g_string_append(out, lines[i]);
+        if (lines[i + 1]) g_string_append_c(out, '\n');
+    }
+    g_strfreev(lines);
+    if (!e->value && !removed) {
+        g_string_free(out, TRUE);
+        return NULL;
+    }
+    if (e->value) {
+        if (out->len > 0 && out->str[out->len - 1] != '\n')
+            g_string_append_c(out, '\n');
+        g_string_append_printf(out, "lxc.environment = %s=%s\n", e->key, e->value);
+    }
+    return g_string_free(out, FALSE);
+}
+
 gboolean
 pcv_lxc_userns_config_rewrite(const gchar *lxc_path, const gchar *name, PcvLxcConfigRewriteFunc rewrite, gconstpointer data,
                               GError **error)

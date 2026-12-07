@@ -156,6 +156,9 @@ void pcv_ws_close_vm_streams(const gchar *uuid);
                                            
   
          
+void pcv_ws_close_vnc_above_role(const gchar *username, gint kept_role);
+void pcv_ws_close_vnc_sessions(const gchar *username);
+void pcv_ws_close_vnc_token(const gchar *jti);
                                                        
                                                     
                                                   

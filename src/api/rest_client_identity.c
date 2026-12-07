@@ -159,7 +159,10 @@ is_loopback_peer(const gchar *peer_ip)
 struct PcvRestProxyTrust {
     GPtrArray *masks;                                          
     gchar     *secret;                                           
+    gint64     warned_at_us;
 };
+
+#define PROXY_AUTH_WARN_INTERVAL_US (600 * (gint64)G_USEC_PER_SEC)
 
                                                                  
 PcvRestProxyTrust *
@@ -198,8 +201,8 @@ pcv_rest_proxy_trust_free(PcvRestProxyTrust *trust)
 }
 
                                                       
-gboolean
-pcv_rest_proxy_trusted(const PcvRestProxyTrust *trust, const gchar *peer_ip, const gchar *proxy_auth_header)
+static gboolean
+_peer_listed(const PcvRestProxyTrust *trust, const gchar *peer_ip)
 {
     if (!trust || !peer_ip || strchr(peer_ip, '%'))
         return FALSE;
@@ -209,11 +212,30 @@ pcv_rest_proxy_trusted(const PcvRestProxyTrust *trust, const gchar *peer_ip, con
     gboolean listed = FALSE;
     for (guint i = 0; i < trust->masks->len && !listed; i++)
         listed = g_inet_address_mask_matches(g_ptr_array_index(trust->masks, i), address);                      
-    if (!listed)
+    return listed;
+}
+
+gboolean
+pcv_rest_proxy_trusted(const PcvRestProxyTrust *trust, const gchar *peer_ip, const gchar *proxy_auth_header)
+{
+    if (!_peer_listed(trust, peer_ip))
         return FALSE;
     if (!trust->secret)
         return TRUE;
     return proxy_auth_header && pcv_secret_str_eq(proxy_auth_header, trust->secret);
+}
+
+gboolean
+pcv_rest_proxy_auth_warning_due(PcvRestProxyTrust *trust, const gchar *peer_ip,
+                                const gchar *proxy_auth_header, gboolean forwarded, gint64 now_us)
+{
+    if (!forwarded || !trust || !trust->secret || !_peer_listed(trust, peer_ip) ||
+        pcv_rest_proxy_trusted(trust, peer_ip, proxy_auth_header))
+        return FALSE;
+    if (trust->warned_at_us && now_us - trust->warned_at_us < PROXY_AUTH_WARN_INTERVAL_US)
+        return FALSE;
+    trust->warned_at_us = now_us;
+    return TRUE;
 }
 
 static PcvRestProxyTrust *g_proxy_trust;                                  
@@ -537,6 +559,11 @@ identity_new_for_message(SoupServerMessage *message)
     const gchar *proxy_auth = soup_message_headers_get_one(headers, "X-PCV-Proxy-Auth");
                                                                               
     gboolean trusted = pcv_rest_proxy_trusted(_active_trust(), peer_ip, proxy_auth);
+
+    if (pcv_rest_proxy_auth_warning_due((PcvRestProxyTrust *)_active_trust(), peer_ip, proxy_auth,
+            real_ip || forwarded_for || forwarded_proto || forwarded, g_get_monotonic_time()))
+        PCV_LOG_WARN(IDENTITY_LOG_DOM, "신뢰 목록의 프록시가 전달 헤더를 X-PCV-Proxy-Auth 없이(또는 틀리게) 보낸다 — "
+                     "클라이언트 주소 대신 프록시 주소로 판정한다. vhost 의 공유 비밀 조각 include 를 확인한다(10분에 한 번 알림)");
     g_autofree gchar *resolved = pcv_rest_resolve_client_ip(trusted, peer_ip, real_ip, forwarded_for);
 
     g_free(identity->client_ip);

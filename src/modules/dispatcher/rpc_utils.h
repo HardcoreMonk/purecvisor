@@ -203,6 +203,9 @@ const gchar *pcv_rpc_params_get_string(JsonObject *params, const gchar *key);
                                           
                                                                                
    
+gboolean pcv_rpc_params_get_opt_string(JsonObject *params, const gchar *key,
+                                       const gchar *default_value, const gchar **out);
+
 gboolean pcv_rpc_params_is_object_array(JsonObject *params, const gchar *key);
 
    

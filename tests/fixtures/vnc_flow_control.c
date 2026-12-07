@@ -17,8 +17,11 @@
 #include <stdio.h>
 #include <libvirt/libvirt.h>
 static unsigned fixture_scale = 1;
+static char fixture_client_ip[64] = "127.0.0.1";
+static unsigned fixture_auth_ms = 150;
+static const char *fixture_query_suffix = "";
 #define PCV_VNC_ACK_TIMEOUT_MS (150 * fixture_scale)
-#define PCV_VNC_AUTH_TIMEOUT_MS (150 * fixture_scale)
+#define PCV_VNC_AUTH_TIMEOUT_MS (fixture_auth_ms * fixture_scale)
 #define PCV_VNC_WRITE_TIMEOUT_MS (1500 * fixture_scale)
 #define PCV_VNC_CLOSE_TIMEOUT_MS (50 * fixture_scale)
 #ifndef PCV_VNC_SOURCE
@@ -54,14 +57,27 @@ gint pcv_config_get_int(const gchar *section, const gchar *key, gint fallback)
                                                   
 static virConnectPtr test_conn;
 static gboolean slow_auth;
+static GMutex subject_mu;
+
+static const char *demoted_user;
+static PcvRole demoted_role;
+static const char *revoked_jti;
+static gboolean demote_after_check, revoke_after_check;
+static gboolean pcv_jwt_blacklist_check_token(const char *token)
+{ g_mutex_lock(&subject_mu);gboolean hit=revoked_jti && g_str_has_prefix(revoked_jti,"jti-") && !g_strcmp0(revoked_jti+4,token);g_mutex_unlock(&subject_mu);return hit; }
 static gint auth_entered;
 gchar *pcv_jwt_verify_with_ip(const gchar *token,const gchar *ip,GError **error)
-{ (void)ip;(void)error;g_atomic_int_inc(&auth_entered);if(slow_auth)g_usleep(300000 * fixture_scale);return !strcmp(token,"admin") || !strcmp(token,"operator") || !strcmp(token,"viewer") || !strcmp(token,"ghost") ? g_strdup(token) : NULL; }
+{ (void)ip;(void)error;g_atomic_int_inc(&auth_entered);if(slow_auth)g_usleep(300000 * fixture_scale);
+  if(pcv_jwt_blacklist_check_token(token))return NULL;
+  return !strcmp(token,"admin") || !strcmp(token,"operator") || !strcmp(token,"viewer") || !strcmp(token,"ghost") ? g_strdup(token) : NULL; }
+
+gchar *pcv_jwt_token_id(const gchar *token){return token?g_strconcat("jti-",token,NULL):NULL;}
+gboolean pcv_jwt_blacklist_check(const gchar *jti)
+{ g_mutex_lock(&subject_mu);gboolean hit=revoked_jti && !g_strcmp0(jti,revoked_jti);g_mutex_unlock(&subject_mu);return hit; }
 gchar *pcv_jwt_verify(const gchar *token,GError **error)
 { return pcv_jwt_verify_with_ip(token,"127.0.0.1",error); }
                                                                      
                                                                                   
-static GMutex subject_mu;
 static gchar *deleted_subject;
 static gboolean delete_after_check;
 static gint subject_checks;
@@ -71,7 +87,10 @@ PcvSubjectCheck pcv_rbac_subject_check_token(const gchar *user,const gchar *toke
     PcvSubjectCheck verdict = deleted_subject && !g_strcmp0(user, deleted_subject) ? PCV_SUBJECT_REJECT : PCV_SUBJECT_OK;
     if (verdict == PCV_SUBJECT_OK && role)
         *role = !strcmp(user,"admin")?PCV_ROLE_ADMIN:!strcmp(user,"operator")?PCV_ROLE_OPERATOR:PCV_ROLE_VIEWER;
+    if (verdict == PCV_SUBJECT_OK && role && demoted_user && !g_strcmp0(user, demoted_user)) *role = demoted_role;
     if (verdict == PCV_SUBJECT_OK && delete_after_check) { delete_after_check = FALSE; g_free(deleted_subject); deleted_subject = g_strdup(user); }
+    if (verdict == PCV_SUBJECT_OK && demote_after_check) { demote_after_check = FALSE; demoted_user = "admin"; demoted_role = PCV_ROLE_OPERATOR; }
+    if (verdict == PCV_SUBJECT_OK && revoke_after_check) { revoke_after_check = FALSE; revoked_jti = "jti-admin"; }
     g_mutex_unlock(&subject_mu); return verdict;
 }
 gboolean pcv_rbac_role_permits(PcvRole role,const gchar *method)
@@ -93,14 +112,19 @@ const gchar *pcv_rbac_get_tenant(const gchar *user){ (void)user; return NULL; }
 const gchar *pcv_res_owner_tenant(const gchar *owner){ (void)owner; return NULL; }
 gboolean pcv_res_name_is_valid(const gchar *name){ return name && *name; }
 GPtrArray *pcv_vm_diag_store_owner_rows(gint64 now_mono_us){ (void)now_mono_us; return NULL; }
+
 gboolean pcv_client_identity_admission_try(GHashTable *counts,const gchar *key,gint limit)
-{ (void)counts;(void)key;(void)limit;return TRUE; }
+{
+    gint count=GPOINTER_TO_INT(g_hash_table_lookup(counts,key));
+    if(count>=limit)return FALSE;
+    g_hash_table_insert(counts,g_strdup(key),GINT_TO_POINTER(count+1));return TRUE;
+}
 virConnectPtr virt_conn_pool_acquire(void){return test_conn;}
 void virt_conn_pool_release(virConnectPtr conn){(void)conn;}
 const PcvRestClientIdentity *pcv_rest_client_identity_get(SoupServerMessage *msg)
 {(void)msg;return NULL;}
 const gchar *pcv_rest_client_identity_get_client_ip(const PcvRestClientIdentity *identity)
-{(void)identity;return "127.0.0.1";}
+{(void)identity;return fixture_client_ip;}
 
 typedef struct {
     GMainContext *context;
@@ -178,7 +202,7 @@ static void setup(Fixture *f)
     g_assert_true(soup_server_listen_local(f->server,0,SOUP_SERVER_LISTEN_IPV4_ONLY,&error));
     g_assert_no_error(error);
     GSList *uris=soup_server_get_uris(f->server);
-    gchar *url=g_strdup_printf("ws://127.0.0.1:%d/vnc?port=%d",g_uri_get_port(uris->data),f->port);
+    gchar *url=g_strdup_printf("ws://127.0.0.1:%d/vnc?port=%d%s",g_uri_get_port(uris->data),f->port,fixture_query_suffix);
     g_slist_free_full(uris,(GDestroyNotify)g_uri_unref);
     f->session=soup_session_new();g_object_set(f->session,"proxy-resolver",NULL,NULL);
     SoupMessage *msg=soup_message_new("GET",url);
@@ -343,8 +367,130 @@ static void broadcast_off_thread(BroadcastJob *job)
 static void drain_broadcasts(Fixture *f, gint base_work)
 { for (guint i = 0; i < 2000 && pcv_drain_get_work() > base_work; i++) step(f, 1); }
 
+typedef struct { int kind; const char *key; gint role; } Revoke;
+static gpointer revoke_thread(gpointer data)
+{
+    Revoke *r=data;
+    if(r->kind==0)pcv_ws_close_vnc_above_role(r->key,r->role);
+    else if(r->kind==1)pcv_ws_close_vnc_sessions(r->key);
+    else if(r->kind==2)pcv_ws_close_vnc_token(r->key);
+    else pcv_ws_close_vm_streams(r->key);
+    return NULL;
+}
+static void revoke_off_thread(Fixture *f,int kind,const char *key,gint role)
+{
+    Revoke r={kind,key,role};GThread *t=g_thread_new("revoke-handler",revoke_thread,&r);g_thread_join(t);
+    g_assert_cmpuint(vnc_proxies->len,==,1);
+    step(f,80);
+}
+static void assert_console_open(Fixture *f){g_assert_false(f->closed);g_assert_cmpuint(vnc_proxies->len,==,1);}
+static void assert_console_closed(Fixture *f,const char *reason)
+{
+    g_assert_true(f->closed);g_assert_cmpstr(f->close_reason,==,reason);g_assert_cmpuint(vnc_proxies->len,==,0);
+    guint8 byte;g_assert_cmpint(recv(f->peer,&byte,1,MSG_DONTWAIT),==,0);
+}
+
 static gboolean busy_default(gpointer data) { (*(guint *)data)++; return G_SOURCE_CONTINUE; }
 static gboolean stop_watchdog(gpointer data) { g_main_loop_quit(data); return G_SOURCE_REMOVE; }
+
+static Fixture *open_from(const char *ip)
+{
+    g_strlcpy(fixture_client_ip,ip,sizeof(fixture_client_ip));
+    Fixture *f=g_new(Fixture,1);setup(f);step(f,20);return f;
+}
+
+static void assert_waiting(Fixture *f){g_assert_false(f->closed);g_assert_cmpstr(f->close_reason,==,NULL);}
+static void assert_preauth_refused(Fixture *f)
+{
+    for(guint i=0;i<100 && !f->closed;i++)step(f,1);
+    g_assert_true(f->closed);g_assert_cmpstr(f->close_reason,==,"VNC unauthenticated connection limit");
+}
+
+static void step_all(Fixture **all,guint count,guint ms){for(guint i=0;i<count;i++)step(all[i],ms);}
+
+static int close_all(Fixture **all,guint count,const char *mode)
+{
+    for(int i=(int)count-1;i>=0;i--){teardown(all[i]);g_free(all[i]);}
+    if(test_conn){virConnectClose(test_conn);test_conn=NULL;}
+    g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,0);
+    printf("PASS %s\n",mode);return 0;
+}
+static int preauth_mode(const char *mode)
+{
+    Fixture *all[8];guint n=0;
+    fixture_auth_ms=2000;
+    if(!strcmp(mode,"preauth-limit")) {
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        assert_waiting(all[0]);assert_waiting(all[1]);
+        all[n++]=open_from("198.51.100.7");assert_preauth_refused(all[2]);
+        assert_waiting(all[0]);assert_waiting(all[1]);
+        g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,2);
+    } else if(!strcmp(mode,"preauth-other-client")) {
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        all[n++]=open_from("203.0.113.9");assert_waiting(all[2]);
+        define_domain(all[2]);authenticate(all[2],"admin");accept_peer(all[2]);
+    } else if(!strcmp(mode,"preauth-release-on-auth")) {
+        all[n++]=open_from("198.51.100.7");define_domain(all[0]);authenticate(all[0],"admin");accept_peer(all[0]);
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        assert_waiting(all[1]);assert_waiting(all[2]);
+        all[n++]=open_from("198.51.100.7");assert_preauth_refused(all[3]);
+    } else if(!strcmp(mode,"preauth-release-on-finalize")) {
+
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        authenticate(all[0],"invalid");authenticate(all[1],"invalid");
+        for(guint i=0;i<200 && !(all[0]->closed && all[1]->closed);i++)step_all(all,n,1);
+        g_assert_true(all[0]->closed && all[1]->closed);
+        g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,2);
+        all[n++]=open_from("198.51.100.7");assert_preauth_refused(all[2]);
+        g_clear_object(&all[0]->proxy);g_clear_object(&all[1]->proxy);
+        for(guint i=0;i<500 && g_atomic_int_get(&vnc_sessions)>0;i++)step_all(all,n,1);
+        g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,0);
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        assert_waiting(all[3]);assert_waiting(all[4]);
+        all[n++]=open_from("198.51.100.7");assert_preauth_refused(all[5]);
+    } else if(!strcmp(mode,"preauth-release-on-exit")) {
+
+        for(int path=0;path<4;path++) {
+            fixture_auth_ms=path==0?300:2000;
+            Fixture *a=open_from("198.51.100.7"),*b=open_from("198.51.100.7");
+            if(path==0){step(a,450);step(b,50);}
+            else if(path==1){soup_websocket_connection_close(a->browser,1000,"bye");soup_websocket_connection_close(b->browser,1000,"bye");}
+            else if(path==2){guint8 byte=1;soup_websocket_connection_send_binary(a->browser,&byte,1);soup_websocket_connection_send_binary(b->browser,&byte,1);}
+            else {soup_websocket_connection_send_text(a->browser,"{\"type\":\"nope\"}");soup_websocket_connection_send_text(b->browser,"{\"type\":\"nope\"}");}
+            for(guint i=0;i<300 && !(a->closed && b->closed);i++){step(a,1);step(b,1);}
+            g_assert_true(a->closed && b->closed);
+            g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,2);
+            fixture_auth_ms=2000;
+            Fixture *c=open_from("198.51.100.7");assert_preauth_refused(c);
+            teardown(c);g_free(c);teardown(b);g_free(b);teardown(a);g_free(a);
+            g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,0);
+        }
+        fixture_auth_ms=2000;
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        assert_waiting(all[0]);assert_waiting(all[1]);
+        all[n++]=open_from("198.51.100.7");assert_preauth_refused(all[2]);
+    } else if(!strcmp(mode,"preauth-no-double-release")) {
+        all[n++]=open_from("198.51.100.7");define_domain(all[0]);authenticate(all[0],"admin");accept_peer(all[0]);
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        soup_websocket_connection_close(all[0]->browser,1000,"bye");g_clear_object(&all[0]->proxy);
+        for(guint i=0;i<100 && g_atomic_int_get(&vnc_sessions)>2;i++)step_all(all,n,1);
+        g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,2);
+
+        all[n++]=open_from("198.51.100.7");assert_preauth_refused(all[3]);
+    } else if(!strcmp(mode,"preauth-global-refusal-returns")) {
+        g_atomic_int_set(&vnc_sessions,VNC_MAX_SESSIONS);
+        for(int i=0;i<3;i++) {
+            Fixture *full=open_from("198.51.100.7");
+            for(guint k=0;k<100 && !full->closed;k++)step(full,1);
+            g_assert_cmpstr(full->close_reason,==,"VNC session limit");
+            teardown(full);g_free(full);
+        }
+        g_atomic_int_set(&vnc_sessions,0);
+        all[n++]=open_from("198.51.100.7");all[n++]=open_from("198.51.100.7");
+        assert_waiting(all[0]);assert_waiting(all[1]);
+    } else g_assert_not_reached();
+    return close_all(all,n,mode);
+}
 
 int main(int argc,char **argv)
 {
@@ -352,12 +498,15 @@ int main(int argc,char **argv)
     const char *scale = getenv("PCV_VNC_TEST_SCALE");
     if (scale) fixture_scale = CLAMP(atoi(scale), 1, 5);
     if(!strcmp(mode,"session-cap")) {
-        Fixture all[9];for(guint i=0;i<9;i++)setup(&all[i]);
+
+        Fixture all[9];for(guint i=0;i<9;i++){g_snprintf(fixture_client_ip,sizeof(fixture_client_ip),"198.51.100.%u",i+1);setup(&all[i]);}
         step(&all[8],30);g_assert_true(all[8].closed);
                                                                       
         for(int i=8;i>=0;i--)teardown(&all[i]);
         g_assert_cmpint(g_atomic_int_get(&vnc_sessions),==,0);printf("PASS %s\n",mode);return 0;
     }
+    if(g_str_has_prefix(mode,"preauth-"))return preauth_mode(mode);
+    if(!strcmp(mode,"extra-query"))fixture_query_suffix="&token=admin";
     Fixture f;setup(&f);
     if(!strcmp(mode,"unauthenticated")) {
         step(&f,30);
@@ -560,6 +709,102 @@ int main(int argc,char **argv)
         step(&f,100);
         g_clear_object(&c.conn);g_free(c.reason);g_ptr_array_unref(c.frames);
         pcv_drain_shutdown();
+    } else if(!strcmp(mode,"role-lowered")) {
+        define_domain(&f);authenticate(&f,"operator");accept_peer(&f);owner_open(&f);
+        soup_server_add_websocket_handler(f.server,"/events",NULL,NULL,events_upgraded,NULL,NULL);
+        EventClient events={0};event_auth(&f,&events,"operator");g_assert_true(events.ok);
+        revoke_off_thread(&f,0,"admin",PCV_ROLE_VIEWER);assert_console_open(&f);
+        revoke_off_thread(&f,0,"operator",PCV_ROLE_VIEWER);assert_console_closed(&f,"VNC role lowered");
+        g_assert_false(events.closed);
+        soup_websocket_connection_close(events.conn,1000,"done");step(&f,80);g_object_unref(events.conn);g_free(events.reason);owner_close();
+    } else if(!strcmp(mode,"role-lowered-admin")) {
+
+        define_domain(&f);authenticate(&f,"admin");accept_peer(&f);owner_open(&f);
+        revoke_off_thread(&f,0,"admin",PCV_ROLE_OPERATOR);assert_console_closed(&f,"VNC role lowered");owner_close();
+    } else if(!strcmp(mode,"role-same-or-higher")) {
+        define_domain(&f);authenticate(&f,"operator");accept_peer(&f);owner_open(&f);
+        revoke_off_thread(&f,0,"operator",PCV_ROLE_OPERATOR);assert_console_open(&f);
+        revoke_off_thread(&f,0,"operator",PCV_ROLE_ADMIN);assert_console_open(&f);owner_close();
+    } else if(!strcmp(mode,"token-revoked")) {
+        define_domain(&f);authenticate(&f,"operator");accept_peer(&f);owner_open(&f);
+        soup_server_add_websocket_handler(f.server,"/events",NULL,NULL,events_upgraded,NULL,NULL);
+        EventClient events={0};event_auth(&f,&events,"operator");g_assert_true(events.ok);
+        revoke_off_thread(&f,2,"jti-operator-other",0);assert_console_open(&f);
+        revoke_off_thread(&f,2,"jti-operator",0);assert_console_closed(&f,"VNC session revoked");
+        g_assert_false(events.closed);
+        soup_websocket_connection_close(events.conn,1000,"done");step(&f,80);g_object_unref(events.conn);g_free(events.reason);owner_close();
+    } else if(!strcmp(mode,"user-sessions-revoked")) {
+        define_domain(&f);authenticate(&f,"operator");accept_peer(&f);owner_open(&f);
+        soup_server_add_websocket_handler(f.server,"/events",NULL,NULL,events_upgraded,NULL,NULL);
+        EventClient events={0};event_auth(&f,&events,"operator");g_assert_true(events.ok);
+        revoke_off_thread(&f,1,"admin",0);assert_console_open(&f);
+        revoke_off_thread(&f,1,"operator",0);assert_console_closed(&f,"VNC session revoked");
+        g_assert_false(events.closed);
+        soup_websocket_connection_close(events.conn,1000,"done");step(&f,80);g_object_unref(events.conn);g_free(events.reason);owner_close();
+    } else if(!strcmp(mode,"auth-race-demote") || !strcmp(mode,"auth-race-revoke")) {
+
+        define_domain(&f);if(!strcmp(mode,"auth-race-demote"))demote_after_check=TRUE;else revoke_after_check=TRUE;
+        authenticate(&f,"admin");step(&f,100);g_assert_true(f.closed);g_assert_false(f.ready);
+        int peer=accept4(f.listener,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK);g_assert_cmpint(peer,==,-1);
+    } else if(!strcmp(mode,"owner-change")) {
+        define_domain(&f);authenticate(&f,"operator");accept_peer(&f);owner_open(&f);
+        revoke_off_thread(&f,3,"22222222-2222-2222-2222-222222222222",0);assert_console_open(&f);
+        revoke_off_thread(&f,3,"11111111-1111-1111-1111-111111111111",0);assert_console_closed(&f,"VNC owner changed");owner_close();
+    } else if(!strcmp(mode,"extra-query")) {
+
+        for(guint i=0;i<100 && !f.closed;i++)step(&f,1);
+        g_assert_true(f.closed);g_assert_cmpstr(f.close_reason,==,"VNC query rejected");
+    } else if(!strcmp(mode,"port-mismatch")) {
+
+        int other=socket(AF_INET,SOCK_STREAM|SOCK_CLOEXEC|SOCK_NONBLOCK,0);
+        struct sockaddr_in a={.sin_family=AF_INET,.sin_addr.s_addr=htonl(INADDR_LOOPBACK)};
+        int requested=f.port,actual=requested+1;
+        for(;actual<=6100;actual++){a.sin_port=htons(actual);if(!bind(other,(void *)&a,sizeof(a)))break;}
+        g_assert_cmpint(actual,<=,6100);g_assert_cmpint(listen(other,2),==,0);
+        f.port=actual;define_domain(&f);f.port=requested;
+        authenticate(&f,"admin");step(&f,80);g_assert_true(f.closed);g_assert_false(f.ready);
+        g_assert_cmpint(accept4(f.listener,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK),==,-1);
+        g_assert_cmpint(accept4(other,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK),==,-1);close(other);
+    } else if(!strcmp(mode,"not-running")) {
+        define_domain(&f);
+        virDomainPtr domain=virDomainLookupByUUIDString(test_conn,"11111111-1111-1111-1111-111111111111");
+        g_assert_cmpint(virDomainSuspend(domain),==,0);virDomainFree(domain);
+        authenticate(&f,"admin");step(&f,80);g_assert_true(f.closed);g_assert_false(f.ready);
+        g_assert_cmpint(accept4(f.listener,NULL,NULL,SOCK_CLOEXEC|SOCK_NONBLOCK),==,-1);
+    } else if(!strcmp(mode,"binary-before-auth")) {
+        guint8 byte=1;soup_websocket_connection_send_binary(f.browser,&byte,1);
+        for(guint i=0;i<100 && !f.closed;i++)step(&f,1);
+        g_assert_true(f.closed);g_assert_cmpstr(f.close_reason,==,"VNC input limit or authentication required");
+    } else if(!strcmp(mode,"second-auth")) {
+        define_domain(&f);slow_auth=TRUE;
+        const char *auth="{\"type\":\"auth\",\"token\":\"admin\",\"uuid\":\"11111111-1111-1111-1111-111111111111\"}";
+        soup_websocket_connection_send_text(f.browser,auth);
+        for(guint i=0;i<100 && !g_atomic_int_get(&auth_entered);i++)step(&f,1);
+        soup_websocket_connection_send_text(f.browser,auth);
+        for(guint i=0;i<100 && !f.closed;i++)step(&f,1);
+        g_assert_true(f.closed);g_assert_cmpstr(f.close_reason,==,"VNC control rejected");
+        step(&f,450);g_assert_cmpint(g_atomic_int_get(&auth_entered),==,1);
+    } else if(!strcmp(mode,"batch-bound")) {
+
+        define_domain(&f);authenticate(&f,"admin");accept_peer(&f);
+        int fd=socket_fd(&f),big=4*1024*1024;
+        setsockopt(fd,SOL_SOCKET,SO_RCVBUF,&big,sizeof(big));setsockopt(f.peer,SOL_SOCKET,SO_SNDBUF,&big,sizeof(big));
+        guint8 *chunk=g_malloc0(65536);gsize queued=0;
+        while(queued<2*VNC_BATCH){ssize_t w=send(f.peer,chunk,65536,MSG_DONTWAIT|MSG_NOSIGNAL);if(w<=0)break;queued+=w;}
+        g_free(chunk);g_assert_cmpuint(queued,>=,2*VNC_BATCH);
+        for(guint i=0;i<200 && !f.checkpoint;i++)step(&f,1);step(&f,30);
+        g_assert_cmpuint(f.checkpoints,==,1);g_assert_cmpuint(f.bytes->len,>,0);g_assert_cmpuint(f.bytes->len,<=,VNC_BATCH);
+    } else if(!strcmp(mode,"write-timeout")) {
+
+        define_domain(&f);authenticate(&f,"admin");accept_peer(&f);
+        int fd=socket_fd(&f),size=4096;
+        setsockopt(fd,SOL_SOCKET,SO_SNDBUF,&size,sizeof(size));setsockopt(f.peer,SOL_SOCKET,SO_RCVBUF,&size,sizeof(size));
+        guint8 *data=g_malloc0(VNC_FRAME_CAP);
+        for(guint i=0;i<32;i++)soup_websocket_connection_send_binary(f.browser,data,VNC_FRAME_CAP);
+        g_free(data);
+        step(&f,200);g_assert_false(f.closed);
+        for(guint i=0;i<800 && !f.closed;i++)step(&f,5);
+        g_assert_true(f.closed);g_assert_cmpstr(f.close_reason,==,"VNC write timeout");
     } else if(!strcmp(mode,"owner-projection")) {
         const char *xml="<domain><metadata><owner xmlns='urn:purecvisor:metadata'>operator</owner></metadata><devices><graphics type='vnc' port='5905' listen='127.0.0.1'/></devices></domain>";
         g_assert_cmpint(_vnc_xml_port(xml,"operator",PCV_ROLE_OPERATOR),==,5905);

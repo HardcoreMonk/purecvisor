@@ -126,7 +126,7 @@ Prometheus exporter에 ADR-0021 Phase 2 관측 메트릭을 추가했다. Phase 
 - `purecvisor_zfs_inflight_lock_wait_ms_sum{op,result}`
 - `purecvisor_zfs_inflight_lock_wait_ms_count{op,result}`
 
-Web UI Storage Monitor는 위 inflight 메트릭을 `/api/v1/metrics`에서 파싱해 `ZFS inflight lock` 패널로 표시한다. 패널은 전체 획득 수, `ok|busy|error` 결과 수, 평균 대기 시간, op별 breakdown을 보여준다. 샘플이 없으면 빈 상태를 표시하므로 Single Edge에서는 늘 비어 있다.
+Web UI의 `ZFS inflight lock` 패널은 2026-11-30에 뺐다. Single Edge에서는 늘 비어 있었다. 위 메트릭은 `/api/v1/metrics`에 그대로 있다.
 
 ## 승인 이력
 
@@ -141,5 +141,6 @@ Web UI Storage Monitor는 위 inflight 메트릭을 `/api/v1/metrics`에서 파�
 | 2026-04-14 | Phase 2 구현 (etcd CAS lease) — `pcv_etcd_acquire_inflight_lock`. Single Edge 빌드에는 없다 | BUG-18 (이 ADR) |
 | 2026-04-26 | Prometheus inflight lock 결과/대기 시간 메트릭 추가 | P2 후속 |
 | 2026-04-26 | Web UI Storage Monitor의 ZFS inflight lock 패널 추가 | P2 후속 |
+| 2026-11-30 | 그 패널과 UI 정적 검사 삭제(메트릭은 유지) | 2.2.2 |
 | 2026-04-26 | TTL 동적 조정 검토 완료 — Single Edge 공개 빌드에서는 추가 런타임 변경 없음 | P2 후속 |
 | 2026-10-31 | 생산 `zfs create`·`destroy`를 `pcv_zfs_exec.c` 창구로 모으고 죽은 경로 삭제, `storage.zvol.*` 워커 이동, 획득 지표 추가, 재발 방지 게이트 | 기능 결함 시정 |

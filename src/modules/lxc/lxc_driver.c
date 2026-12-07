@@ -134,6 +134,7 @@
 #include "utils/pcv_spawn.h"
 #include "utils/pcv_zfs_exec.h"
 #include "modules/dispatcher/poll_async.h"                                                     
+#include "modules/lxc/lxc_zfs_mount.h"
 #include "utils/pcv_config.h"
 #include "utils/pcv_log.h"
 #include "utils/pcv_validate.h"                                   
@@ -592,29 +593,11 @@ pcv_lxc_container_privileged(const gchar *name)
                                          
                                                  
                                                     
-                                                                              
-                                                                  
-   
-static void
-_ensure_zfs_mounts(PcvPollGuard *g)
-{
-    const gchar *mount_argv[] = { "zfs", "mount", "-a", NULL };
-    GError *err = nullptr;
-    (void)pcv_poll_guard_spawn(g, mount_argv, NULL, NULL, &err);
-    if (err) g_error_free(err);                                        
-}
-
-                                                                                             
-                                                          
-                                                                                 
-                                                                                                   
-                                                                                     
-                                                                    
 GPtrArray *
 pcv_lxc_list_guarded(PcvPollGuard *g, GError **error)
 {
                                  
-    _ensure_zfs_mounts(g);
+    pcv_lxc_zfs_mounts_ensure(g);
 
     GPtrArray *result = g_ptr_array_new_with_free_func(
                             (GDestroyNotify)pcv_lxc_info_free);
@@ -1831,9 +1814,8 @@ _snap_create_thread(GTask *task, gpointer src __attribute__((unused)),
     LxcSnapData *d = td;
     GError *error  = nullptr;
     gchar *target = g_strdup_printf("%s/%s@%s", PCV_LXC_ZFS_BASE, d->name, d->snap);
-    const gchar *argv[] = { "zfs", "snapshot", target, NULL };
-    if (!_run_argv(argv, &error)) {
-        g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED,
+    if (!pcv_zfs_snapshot_locked_short(target, NULL, &error)) {
+        g_task_return_new_error(task, G_IO_ERROR, error ? error->code : G_IO_ERROR_FAILED,
                                 "snapshot create failed: %s",
                                 error ? error->message : "unknown");
         g_error_free(error);

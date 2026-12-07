@@ -112,6 +112,14 @@ pcv_sg_nft_build_group_script(const gchar *group, GPtrArray *rules)
                                                             
    
 gchar *
+pcv_sg_nft_build_group_stub_script(const gchar *group)
+{
+    return g_strdup_printf(
+        "add chain bridge pcv_sg sg-%s-in\n"
+        "add chain bridge pcv_sg sg-%s-out\n", group, group);
+}
+
+gchar *
 pcv_sg_nft_build_group_delete_script(const gchar *group)
 {
                                                     

@@ -226,6 +226,30 @@ static void test_db_path_env_override(void) {
     g_unsetenv("PURECVISOR_DB_PATH");
 }
 
+static void test_db_path_reads_daemon_section_only(void) {
+    clear_env();
+
+    g_setenv("PCV_CONFIG_PATH", "/nonexistent/pcv-test-dbpath-none.conf", TRUE);
+    pcv_config_init();
+    g_autofree gchar *fallback = g_strdup(pcv_config_get_db_path());
+    pcv_config_shutdown();
+    g_autofree gchar *cfgpath = g_build_filename(g_get_tmp_dir(), "pcv-test-dbpath.conf", NULL);
+    g_assert_true(g_file_set_contents(cfgpath, "[daemon]\nlog_level=info\n[vm_config_history]\n"
+                                      "db_path=/tmp/other-section.db\n", -1, NULL));
+    g_setenv("PCV_CONFIG_PATH", cfgpath, TRUE);
+    pcv_config_init();
+    g_assert_cmpstr(pcv_config_get_db_path(), ==, fallback);
+    g_assert_cmpstr(pcv_config_get_string("vm_config_history", "db_path", ""), ==, "/tmp/other-section.db");
+    pcv_config_shutdown();
+    g_assert_true(g_file_set_contents(cfgpath, "[daemon]\ndb_path= /tmp/own-section.db \n[security]\n"
+                                      "db_path=/tmp/other-section.db\n", -1, NULL));
+    pcv_config_init();
+    g_assert_cmpstr(pcv_config_get_db_path(), ==, "/tmp/own-section.db");
+    pcv_config_shutdown();
+    RESTORE_CFG_GUARD();
+    (void)g_unlink(cfgpath);
+}
+
 static void test_log_level_env_override(void) {
     clear_env();
     g_setenv("PURECVISOR_LOG_LEVEL", "debug", TRUE);
@@ -1059,6 +1083,7 @@ void test_config_register(void) {
     g_test_add_func("/config/get_string_default",       test_get_string_default);
     g_test_add_func("/config/get_int_default",          test_get_int_default);
     g_test_add_func("/config/db_path_env_override",     test_db_path_env_override);
+    g_test_add_func("/config/db_path_reads_daemon_section_only", test_db_path_reads_daemon_section_only);
     g_test_add_func("/config/log_level_env_override",   test_log_level_env_override);
     g_test_add_func("/config/drain_timeout_env",        test_drain_timeout_env);
     g_test_add_func("/config/init_shutdown_cycle",      test_init_shutdown_cycle);

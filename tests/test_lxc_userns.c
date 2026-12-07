@@ -1187,6 +1187,57 @@ assert_file_text(const gchar *path, const gchar *want)
                                                                                         
                                         
 static void
+test_env_rewrite_text(void)
+{
+    const gchar *base = "lxc.uts.name = c\n  lxc.environment = A=1\nlxc.environment = AB=2\n";
+    PcvLxcEnvEdit set_a = { "A", "9" };
+    g_autofree gchar *out = pcv_lxc_env_rewrite(base, &set_a, NULL);
+    g_assert_cmpstr(out, ==, "lxc.uts.name = c\nlxc.environment = AB=2\nlxc.environment = A=9\n");
+    PcvLxcEnvEdit del_ab = { "AB", NULL };
+    g_autofree gchar *out2 = pcv_lxc_env_rewrite(base, &del_ab, NULL);
+    g_assert_cmpstr(out2, ==, "lxc.uts.name = c\n  lxc.environment = A=1\n");
+    PcvLxcEnvEdit del_none = { "ZZ", NULL };
+    GError *error = NULL;
+    g_assert_null(pcv_lxc_env_rewrite(base, &del_none, &error));
+    g_assert_no_error(error);
+    g_autofree gchar *out3 = pcv_lxc_env_rewrite("lxc.uts.name = c\nlxc.start.auto = 1", &set_a, NULL);
+    g_assert_cmpstr(out3, ==, "lxc.uts.name = c\nlxc.start.auto = 1\nlxc.environment = A=9\n");
+}
+
+static void
+test_env_write_is_atomic_and_refuses_links(void)
+{
+    GError *error = NULL;
+    gchar *conf = NULL;
+    gchar *t = edit_dir_new("lxc.uts.name = c\n", 0640, &conf);
+    GStatBuf before, after;
+    g_assert_cmpint(g_lstat(conf, &before), ==, 0);
+    PcvLxcEnvEdit set_a = { "A", "1" };
+    g_assert_true(pcv_lxc_userns_config_rewrite(t, "c", pcv_lxc_env_rewrite, &set_a, &error));
+    g_assert_no_error(error);
+    assert_file_text(conf, "lxc.uts.name = c\nlxc.environment = A=1\n");
+    g_assert_cmpint(g_lstat(conf, &after), ==, 0);
+    g_assert_cmpuint(after.st_ino, !=, before.st_ino);
+    g_assert_cmpuint(after.st_mode & 0777, ==, 0640);
+    PcvLxcEnvEdit del_none = { "ZZ", NULL };
+    g_assert_cmpint(g_lstat(conf, &before), ==, 0);
+    g_assert_true(pcv_lxc_userns_config_rewrite(t, "c", pcv_lxc_env_rewrite, &del_none, &error));
+    g_assert_cmpint(g_lstat(conf, &after), ==, 0);
+    g_assert_cmpuint(after.st_ino, ==, before.st_ino);
+    gchar *target = g_build_filename(t, "victim", NULL);
+    g_assert_true(g_file_set_contents(target, "keep\n", -1, NULL));
+    g_assert_cmpint(g_unlink(conf), ==, 0);
+    g_assert_cmpint(symlink(target, conf), ==, 0);
+    g_assert_false(pcv_lxc_userns_config_rewrite(t, "c", pcv_lxc_env_rewrite, &set_a, &error));
+    g_assert_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED);
+    g_clear_error(&error);
+    assert_file_text(target, "keep\n");
+    g_free(target);
+    g_free(conf);
+    tree_free(t, NULL);
+}
+
+static void
 test_config_edit_atomic(void)
 {
     const PcvLxcConfigEdit set_link[] = { { "lxc.net.0.link", "pcvbr0", FALSE } };
@@ -1613,6 +1664,8 @@ test_lxc_userns_register(void)
     g_test_add_func("/lxc_userns/settle/dirs_refuses_unsearchable_parent", test_settle_dirs_refuses_unsearchable_parent);
     g_test_add_func("/lxc_userns/fallback/refuses_acl", test_shift_rootfs_refuses_acl);
     g_test_add_func("/lxc_userns/config/edit_atomic", test_config_edit_atomic);
+    g_test_add_func("/lxc_userns/env/rewrite_text", test_env_rewrite_text);
+    g_test_add_func("/lxc_userns/env/write_is_atomic_and_refuses_links", test_env_write_is_atomic_and_refuses_links);
     g_test_add_func("/lxc_userns/settle/check_top", test_check_top);
     g_test_add_func("/lxc_userns/root/shift_rootfs_under_daemon_caps", test_root_shift_rootfs_under_daemon_caps);
     g_test_add_func("/lxc_userns/root/settle_dirs_under_daemon_caps", test_root_settle_dirs_under_daemon_caps);

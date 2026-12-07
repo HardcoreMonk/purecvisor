@@ -340,6 +340,12 @@ def test_external_https_hsts_bypass_is_red():
     _assert_red(source, "HSTS/external HTTPS")
 
 
+def test_send_json_skipping_security_headers_is_red():
+    source = re.sub(r"    pcv_rest_add_security_headers\(msg\);\n(?=(?:[ \t]*\n)+    \{\n        const gchar \*req_method)",
+                    "", _rest(), count=1)
+    assert source != _rest(), "앵커가 낡았다"
+    _assert_red(source, "HSTS/external HTTPS")
+
 def test_ws_current_tree_passes():
     assert scan_text(_rest(), WS_TARGET.read_text()) == []
 

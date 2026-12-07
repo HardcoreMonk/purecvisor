@@ -13,8 +13,6 @@
 
 ui/app.js|GET|/alerts/dlq#1
 ui/app.js|GET|/auth/whoami#1
-ui/app.js|GET|EP.OVN_ACL#1
-ui/app.js|GET|url#1
 ui/app.js|POST|/rpc:alert.dlq.list#1
 ui/modules/accounts.js|GET|/auth/whoami#1
 ui/modules/accounts.js|GET|API_BASE + endpoints[i]#1
@@ -27,15 +25,12 @@ ui/modules/advanced.js|GET|EP.CONFIG_HISTORY#1
 ui/modules/advanced.js|GET|EP.CONFIG_HISTORY#2
 ui/modules/advanced.js|GET|EP.DB_MIGRATION#1
 ui/modules/advanced.js|GET|EP.HEALTH_DEEP#1
-ui/modules/advanced.js|GET|EP.JOBS_PERSIST#1
 ui/modules/advanced.js|GET|EP.TEMPLATE#1
 ui/modules/advanced.js|GET|EP.TEMPLATES#1
 ui/modules/advanced.js|GET|EP.TEMPLATE_HISTORY#1
 ui/modules/container.js|GET|EP.CTR_HEALTH#1
 ui/modules/container.js|GET|EP.CTR_LIST#1
 ui/modules/container.js|GET|EP.CTR_LIST#2
-ui/modules/container.js|GET|EP.CTR_LIST#3
-ui/modules/container.js|GET|EP.CTR_MEMORY_STATS#1
 ui/modules/container.js|GET|EP.CTR_METRICS#1
 ui/modules/container.js|GET|EP.CTR_NICS#1
 ui/modules/container.js|GET|EP.CTR_SNAPSHOTS#1
@@ -45,32 +40,16 @@ ui/modules/monitor.js|GET|EP.DPDK_STATUS#1
 ui/modules/monitor.js|GET|EP.POOL_CONNINFO#1
 ui/modules/monitor.js|GET|EP.SRIOV_STATUS#1
 ui/modules/monitor.js|POST|EP.RPC:gpu.list#1
-ui/modules/monitor.js|POST|EP.RPC:healing.history#1
-ui/modules/network.js|GET|EP.OVERLAY_LIST#1
-ui/modules/network.js|GET|EP.OVN_ACL#1
-ui/modules/network.js|GET|EP.OVN_ROUTERS#1
-ui/modules/network.js|GET|EP.OVN_STATUS#1
-ui/modules/network.js|GET|EP.OVN_SWITCHES#1
-ui/modules/network.js|POST|EP.RPC:security_group.list#1
 ui/modules/storage.js|GET|EP.CONFIG_DAEMON#1
-ui/modules/storage.js|GET|EP.ISCSI_TARGETS#1
-ui/modules/storage.js|POST|EP.RPC:backup.history#1
-ui/modules/storage.js|POST|EP.RPC:backup.policy.list#1
-ui/modules/storage.js|POST|EP.RPC:storage.pool.forecast#1
 ui/modules/vm-console.js|GET|EP.VM_DETAIL#1
-ui/modules/vm-console.js|GET|EP.VM_DETAIL#2
 ui/modules/vm-console.js|GET|EP.VNC#1
-ui/modules/vm-guest.js|GET|EP.VM_GUEST_AGENT#1
-ui/modules/vm-guest.js|POST|EP.VM_RPC:vm.cpu.stats#1
 ui/modules/vm-lifecycle.js|GET|EP.BACKUP_POLICIES#1
 ui/modules/vm-lifecycle.js|GET|EP.ISO_LIST#1
 ui/modules/vm-lifecycle.js|GET|EP.ISO_LIST#2
 ui/modules/vm-lifecycle.js|GET|EP.NET_LIST#1
 ui/modules/vm-lifecycle.js|GET|EP.VM_DELETE_STATUS#1
-ui/modules/vm-lifecycle.js|GET|EP.VM_DETAIL#1
 ui/modules/vm-lifecycle.js|GET|EP.VM_LIST#1
 ui/modules/vm-lifecycle.js|GET|EP.VM_LIST#2
-ui/modules/vm-lifecycle.js|GET|EP.VM_LIST#3
 ui/modules/vm-lifecycle.js|GET|EP.VM_NICS#1
 ui/modules/vm-lifecycle.js|GET|EP.VM_NICS#2
 ui/modules/vm-lifecycle.js|GET|EP.VNC#1

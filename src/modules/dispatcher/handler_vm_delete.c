@@ -48,6 +48,7 @@
 #include "purecvisor/pcv_handler_util.h"
 #include "modules/network/security_group.h"
 #include "modules/dispatcher/handler_vm_internal.h"
+#include "modules/virt/vm_start_capacity.h"
 
 
                                                                                                       
@@ -538,7 +539,8 @@ _vm_delete_worker(GTask *task, gpointer src __attribute__((unused)),
             g_free(reason);
             return;
         }
-        if ((info.state == VIR_DOMAIN_RUNNING || info.state == VIR_DOMAIN_PAUSED) &&
+
+        if (pcv_vm_start_info_active(info.state) &&
             virDomainDestroy(dom) < 0) {
             const gchar *vir_message = virGetLastErrorMessage();
             gchar *reason = g_strdup_printf(

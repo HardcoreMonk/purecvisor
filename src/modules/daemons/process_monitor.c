@@ -129,6 +129,7 @@
 
                                               
 #define PROC_MAX          512
+#define PROC_PID_SCAN_LIMIT   16384
 
    
                  
@@ -666,6 +667,53 @@ _sort_by_cpu(gconstpointer a, gconstpointer b)
                  
                                                                               
   
+void
+pcv_process_monitor_order_vm_first(GArray *pids, gboolean (*is_vm)(gint pid, gpointer data), gpointer data)
+{
+    g_autoptr(GArray) rest = g_array_new(FALSE, FALSE, sizeof(gint));
+    guint kept = 0;
+    for (guint i = 0; i < pids->len; i++) {
+        gint pid = g_array_index(pids, gint, i);
+        if (is_vm(pid, data))
+            g_array_index(pids, gint, kept++) = pid;
+        else
+            g_array_append_val(rest, pid);
+    }
+    g_array_set_size(pids, kept);
+    g_array_append_vals(pids, rest->data, rest->len);
+}
+
+static gboolean
+_pid_is_vm(gint pid, gpointer unused)
+{
+    (void)unused;
+    gchar cgroup[256] = {0};
+    _get_process_cgroup(pid, cgroup, sizeof(cgroup));
+    gchar path[64];
+    g_snprintf(path, sizeof(path), "/proc/%d/comm", pid);
+    g_autofree gchar *comm = NULL;
+    if (!g_file_get_contents(path, &comm, NULL, NULL))
+        comm = g_strdup("");
+    return _classify_process(cgroup, comm) == PROC_VM;
+}
+
+static GArray *
+_list_pids_vm_first(DIR *dir)
+{
+    GArray *pids = g_array_new(FALSE, FALSE, sizeof(gint));
+    struct dirent *entry;
+    while ((entry = readdir(dir)) != NULL && pids->len < PROC_PID_SCAN_LIMIT) {
+
+        if (!isdigit((unsigned char)entry->d_name[0])) continue;
+        gint pid = atoi(entry->d_name);
+        if (pid > 0)
+            g_array_append_val(pids, pid);
+    }
+    if (pids->len > PROC_MAX)
+        pcv_process_monitor_order_vm_first(pids, _pid_is_vm, NULL);
+    return pids;
+}
+
                                                    
                                                                    
   
@@ -748,12 +796,9 @@ _collect_processes(void)
                                                         
     g_autoptr(GHashTable) seen = g_hash_table_new(g_direct_hash, g_direct_equal);
 
-    struct dirent *ent;
-    while ((ent = readdir(d)) != NULL && count < PROC_MAX) {
-                                                
-        if (!isdigit((unsigned char)ent->d_name[0])) continue;
-        gint pid = atoi(ent->d_name);
-        if (pid <= 0) continue;
+    g_autoptr(GArray) pids = _list_pids_vm_first(d);
+    for (guint at = 0; at < pids->len && count < PROC_MAX; at++) {
+        gint pid = g_array_index(pids, gint, at);
 
         ProcInfo *p = &tmp[count];
         memset(p, 0, sizeof(*p));

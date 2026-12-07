@@ -168,6 +168,44 @@ _pool_lock_acquired(PoolLock *entry, const gchar *head, gint64 waited_ms)
 }
 
                                                                   
+static void
+_pool_lock_timed_out(const gchar *head, const gchar *op, gint timeout_ms, GError **error)
+{
+    g_atomic_int_inc(&g_contentions);
+    pcv_prom_source_counter_set_labels("purecvisor_zfs_pool_lock_contentions_total",
+                                "", (gdouble)g_atomic_int_get(&g_contentions));
+    PCV_LOG_WARN(ZFS_LOCK_DOM,
+        "pool=%s op=%s timeout after %dms (another op holds the lock)",
+        head, op ?: "?", timeout_ms);
+
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
+                "Storage pool is busy, this zfs command did not run, try again: zfs pool lock timeout: pool=%s op=%s after %dms",
+                head, op ?: "?", timeout_ms);
+}
+
+gboolean
+pcv_zfs_pool_trylock(const gchar *pool, const gchar *op, GError **error)
+{
+    if (!g_atomic_int_get(&g_initialized)) pcv_zfs_pool_lock_init();
+    if (!pool || !*pool) {
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_INVALID_ARGUMENT,
+                    "pcv_zfs_pool_lock: pool is NULL/empty");
+        return FALSE;
+    }
+    gchar *head = _pool_head(pool);
+    g_mutex_lock(&g_registry_mu);
+    PoolLock *entry = _pool_entry_locked(&head);
+    g_mutex_unlock(&g_registry_mu);
+    if (g_mutex_trylock(&entry->mu)) {
+        _pool_lock_acquired(entry, head, 0);
+        g_free(head);
+        return TRUE;
+    }
+    _pool_lock_timed_out(head, op, 0, error);
+    g_free(head);
+    return FALSE;
+}
+
 gboolean
 pcv_zfs_pool_lock(const gchar *pool, const gchar *op,
                    gint timeout_ms, GError **error)
@@ -213,17 +251,7 @@ pcv_zfs_pool_lock(const gchar *pool, const gchar *op,
 
                                                   
                                                              
-    g_atomic_int_inc(&g_contentions);                                    
-    pcv_prom_source_counter_set_labels("purecvisor_zfs_pool_lock_contentions_total",
-                                "", (gdouble)g_atomic_int_get(&g_contentions));
-    PCV_LOG_WARN(ZFS_LOCK_DOM,
-        "pool=%s op=%s timeout after %dms (another op holds the lock)",
-        head, op ?: "?", timeout_ms);
-                                                                               
-                                                 
-    g_set_error(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT,
-                "Storage pool is busy, this zfs command did not run, try again: zfs pool lock timeout: pool=%s op=%s after %dms",
-                head, op ?: "?", timeout_ms);
+    _pool_lock_timed_out(head, op, timeout_ms, error);
     g_free(head);
     return FALSE;
 }

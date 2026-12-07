@@ -199,6 +199,11 @@ static void test_no_host_hooks_anywhere(void) {
 }
 
               
+static void test_group_stub_only_ensures_chains(void) {
+    g_autofree gchar *s = pcv_sg_nft_build_group_stub_script("web");
+    g_assert_cmpstr(s, ==, "add chain bridge pcv_sg sg-web-in\nadd chain bridge pcv_sg sg-web-out\n");
+}
+
 void test_sg_nft_builder_register(void) {
     g_test_add_func("/sg_nft/ensure/shape", test_ensure_script_shape);
     g_test_add_func("/sg_nft/group/rules",  test_group_script_rules);
@@ -208,4 +213,5 @@ void test_sg_nft_builder_register(void) {
     g_test_add_func("/sg_nft/dispatch/multi_egress", test_dispatch_multi_group_and_egress);
     g_test_add_func("/sg_nft/dispatch/empty",        test_dispatch_empty);
     g_test_add_func("/sg_nft/guard/no_host_hooks",   test_no_host_hooks_anywhere);
+    g_test_add_func("/sg_nft/group/stub_only_ensures_chains", test_group_stub_only_ensures_chains);
 }

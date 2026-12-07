@@ -22,6 +22,27 @@ trusted_by(const gchar *list, const gchar *secret, const gchar *peer, const gcha
 }
 
 static void
+test_secret_mismatch_warning(void)
+{
+    const gint64 t0 = 5 * G_USEC_PER_SEC, window = 600 * (gint64)G_USEC_PER_SEC;
+    g_autoptr(PcvRestProxyTrust) trust = pcv_rest_proxy_trust_new("127.0.0.1", "s3cret", NULL);
+
+    g_assert_false(pcv_rest_proxy_auth_warning_due(trust, "127.0.0.1", NULL, FALSE, t0));
+    g_assert_false(pcv_rest_proxy_auth_warning_due(trust, "10.0.0.9", NULL, TRUE, t0));
+    g_assert_false(pcv_rest_proxy_auth_warning_due(trust, "127.0.0.1", "s3cret", TRUE, t0));
+    g_assert_false(pcv_rest_proxy_auth_warning_due(trust, NULL, NULL, TRUE, t0));
+
+    g_assert_true(pcv_rest_proxy_auth_warning_due(trust, "127.0.0.1", NULL, TRUE, t0));
+    for (gint i = 1; i <= 10; i++)
+        g_assert_false(pcv_rest_proxy_auth_warning_due(trust, "127.0.0.1", i % 2 ? "wrong" : NULL, TRUE, t0 + i));
+    g_assert_false(pcv_rest_proxy_auth_warning_due(trust, "127.0.0.1", NULL, TRUE, t0 + window - 1));
+    g_assert_true(pcv_rest_proxy_auth_warning_due(trust, "127.0.0.1", "wrong", TRUE, t0 + window));
+
+    g_autoptr(PcvRestProxyTrust) open = pcv_rest_proxy_trust_new("127.0.0.1", NULL, NULL);
+    g_assert_false(pcv_rest_proxy_auth_warning_due(open, "127.0.0.1", NULL, TRUE, t0));
+}
+
+static void
 assert_client_ip(const gchar *expected, gboolean trusted, const gchar *peer_ip,
                  const gchar *x_real_ip, const gchar *x_forwarded_for)
 {
@@ -169,6 +190,7 @@ test_external_https_normalization_and_rejection(void)
 void
 test_rest_client_identity_register(void)
 {
+    g_test_add_func("/rest_client_identity/proxy_trust/secret_mismatch_warning", test_secret_mismatch_warning);
     g_test_add_func("/rest_client_identity/proxy_trust/default_list",  test_default_list_trusts_only_127_0_0_1);
     g_test_add_func("/rest_client_identity/proxy_trust/cidr_and_ipv6", test_cidr_and_ipv6_entries);
     g_test_add_func("/rest_client_identity/proxy_trust/bad_entries",   test_bad_entries_rejected);

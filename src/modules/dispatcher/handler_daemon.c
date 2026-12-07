@@ -325,10 +325,18 @@ void handle_config_backup(JsonObject *params, const gchar *rpc_id,
     gchar *ts = g_strdup_printf("%ld", (long)time(NULL));
     gchar *dst = g_strdup_printf("/var/lib/purecvisor/daemon.conf.%s", ts);
     const gchar *cp_argv[] = {"cp", "/etc/purecvisor/daemon.conf", dst, NULL};
-    pcv_spawn_sync(cp_argv, NULL, NULL, NULL);
-    JsonNode *node = json_node_new(JSON_NODE_VALUE);
-    json_node_set_string(node, dst);
-    gchar *resp = pure_rpc_build_success_response(rpc_id, node);
+    g_autoptr(GError) error = NULL;
+    gchar *resp = NULL;
+    if (pcv_spawn_sync(cp_argv, NULL, NULL, &error)) {
+        JsonNode *node = json_node_new(JSON_NODE_VALUE);
+        json_node_set_string(node, dst);
+        resp = pure_rpc_build_success_response(rpc_id, node);
+    } else {
+
+        (void)remove(dst);
+        g_autofree gchar *reason = g_strdup_printf("Config backup failed: %s", error ? error->message : "copy failed");
+        resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INTERNAL_ERROR, reason);
+    }
     pure_uds_server_send_response(server, connection, resp);
     g_free(resp); g_free(dst); g_free(ts);
 }

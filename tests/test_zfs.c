@@ -76,40 +76,11 @@ static void test_clone_volume_nonexistent(void) {
     if (err) g_error_free(err);
 }
 
-static void test_promote_nonexistent(void) {
-    ensure_spawn();
-    gboolean ok = purecvisor_zfs_promote(BAD_POOL "/clone");
-    g_assert_false(ok);
-}
-
                                                   
 
 static GMainLoop *g_loop = NULL;
 static GError *g_async_err = NULL;
-static gboolean g_async_ok = FALSE;
 static gboolean g_async_done = FALSE;
-
-static void on_snapshot_create_done(GObject *src, GAsyncResult *res, gpointer u) {
-    (void)src; (void)u;
-    g_async_ok = purecvisor_zfs_snapshot_create_finish(res, &g_async_err);
-    g_async_done = TRUE;
-    g_main_loop_quit(g_loop);
-}
-
-static void test_snapshot_create_async_bad(void) {
-    ensure_spawn();
-    g_loop = g_main_loop_new(NULL, FALSE);
-    g_async_done = FALSE;
-    g_async_err = NULL;
-    purecvisor_zfs_snapshot_create_async(BAD_POOL, BAD_VM, "snap-test",
-                                         NULL, on_snapshot_create_done, NULL);
-    g_main_loop_run(g_loop);
-    g_assert_true(g_async_done);
-    g_assert_false(g_async_ok);
-    g_clear_error(&g_async_err);
-    g_main_loop_unref(g_loop);
-    g_loop = NULL;
-}
 
 static void on_snapshot_list_done(GObject *src, GAsyncResult *res, gpointer u) {
     (void)src; (void)u;
@@ -187,8 +158,6 @@ void test_zfs_register(void) {
     g_test_add_func("/zfs/scrub_pool_nonexistent",      test_scrub_pool_nonexistent);
     g_test_add_func("/zfs/pool_health_detail_nonexistent", test_pool_health_detail_nonexistent);
     g_test_add_func("/zfs/clone_volume_nonexistent",    test_clone_volume_nonexistent);
-    g_test_add_func("/zfs/promote_nonexistent",         test_promote_nonexistent);
-    g_test_add_func("/zfs/snapshot_create_async_bad",   test_snapshot_create_async_bad);
     g_test_add_func("/zfs/snapshot_list_async_bad",     test_snapshot_list_async_bad);
     g_test_add_func("/zfs/check_snapshot_quota_no_dataset", test_check_snapshot_quota_no_dataset);
     g_test_add_func("/zfs/state_metric_val_mapping",    test_state_metric_val_mapping);

@@ -32,6 +32,12 @@ def extract_function(source, name):
     raise ValueError(name + " is unterminated")
 
 
+def active_rule():
+
+    source = (ROOT / "src/modules/virt/vm_start_capacity.c").read_text()
+    rule = source[source.index("gboolean pcv_vm_start_info_active(int state)\n{"):]
+    return rule[:rule.index("\n}\n") + 3]
+
 PREAMBLE = r'''
 #include <gio/gio.h>
 #include <glib/gstdio.h>
@@ -54,6 +60,10 @@ static gchar *fixture_xml, *disk_path, *nvram_path;
 static gboolean domain_present = TRUE;
 static gboolean fail_undefine, fail_state, xml_unavailable, fake_zvol, fail_disk_access, zfs_destroy_ok;
 static guint undefine_calls, disk_cleanup_calls, fuser_calls;
+/* 삭제 전 강제 종료: 도메인 상태, destroy 호출 수, 그때까지의 undefine 수(순서), destroy 실패 주입 */
+static int fixture_state = 5 /* VIR_DOMAIN_SHUTOFF */;
+static guint destroy_calls, undefine_calls_at_destroy;
+static gboolean fail_destroy;
 /* ADR-0098 거절·연결 시험 */
 static gboolean conn_unavailable, lookup_error_other, list_domains_fail, clones_query_fail, other_xml_fail;
 static const gchar *clones_output = "";     /* 시험 zfs list 출력 */
@@ -97,9 +107,12 @@ int virConnectListAllDomains(virConnectPtr conn, virDomainPtr **domains, unsigne
     return count;
 }
 int virDomainGetInfo(virDomainPtr dom, virDomainInfoPtr info) {
-    (void)dom; info->state = VIR_DOMAIN_SHUTOFF; return fail_state ? -1 : 0;
+    (void)dom; info->state = (unsigned char)fixture_state; return fail_state ? -1 : 0;
 }
-int virDomainDestroy(virDomainPtr dom) { (void)dom; return 0; }
+int virDomainDestroy(virDomainPtr dom) {
+    (void)dom; destroy_calls++; undefine_calls_at_destroy = undefine_calls;
+    return fail_destroy ? -1 : 0;
+}
 int virDomainFree(virDomainPtr dom) { (void)dom; return 0; }
 int virDomainUndefineFlags(virDomainPtr dom, unsigned int flags) {
     (void)dom; undefine_calls++;
@@ -213,6 +226,11 @@ int main(int argc, char **argv) {
     gboolean relative = g_str_equal(scenario, "relative");
     gboolean source_form = g_str_equal(scenario, "source-file");
     gboolean absent = g_str_equal(scenario, "absent");
+    /* "active-<state 번호>": 그 상태의 VM 삭제. "destroy-failure-<번호>": 강제 종료가 실패하면 아무것도 지우지 않는다. */
+    gboolean active_case = g_str_has_prefix(scenario, "active-");
+    fail_destroy = g_str_has_prefix(scenario, "destroy-failure-");
+    if (active_case) fixture_state = atoi(scenario + strlen("active-"));
+    if (fail_destroy) fixture_state = atoi(scenario + strlen("destroy-failure-"));
     fail_undefine = g_str_equal(scenario, "undefine-failure");
     fail_state = g_str_equal(scenario, "state-failure");
     xml_unavailable = g_str_equal(scenario, "xml-unavailable");
@@ -295,8 +313,20 @@ int main(int argc, char **argv) {
     gboolean result = g_task_propagate_boolean(task, &error);
     gboolean expect_failure = disk_fail || unsupported || varstore || relative ||
         fail_undefine || fail_state || xml_unavailable || zfs_fail || fail_disk_access ||
-        conn_unavailable || lookup_error_other || refused;
+        conn_unavailable || lookup_error_other || refused || fail_destroy;
     g_assert_cmpint(result, ==, !expect_failure);
+    if (active_case) {
+        /* SHUTOFF 만 destroy 없이 지운다. 그 밖(절전 포함)은 정의를 지우기 전에 QEMU 를 끝낸다. */
+        g_assert_cmpuint(destroy_calls, ==, fixture_state == VIR_DOMAIN_SHUTOFF ? 0 : 1);
+        g_assert_cmpuint(undefine_calls_at_destroy, ==, 0);
+        g_assert_cmpuint(undefine_calls, ==, 1);
+    }
+    if (fail_destroy) {
+        g_assert_cmpuint(destroy_calls, ==, 1);
+        g_assert_cmpuint(undefine_calls, ==, 0);
+        g_assert_cmpuint(disk_cleanup_calls, ==, 0);
+        g_assert_nonnull(strstr(error->message, "VM destroy failed"));
+    }
     g_assert_cmpint(ctx.already_absent, ==, absent);
     if (lookup_error_other) domain_present = TRUE;   /* 조회 오류일 뿐 정의는 있다 — 아래 공통 단언용 */
     if (conn_unavailable || lookup_error_other || refused) {
@@ -437,7 +467,8 @@ class VmDeleteNvramTest(unittest.TestCase):
         context = re.search(r"typedef struct\s*\{[^{}]*\}\s*VmDeleteCtx;", source).group()
         unit = Path(cls.build.name) / "worker.c"
         defines = "#define VM_DELETE_QUERY_TIMEOUT_SEC 60\n#define VM_DELETE_REFUSAL_MAX_NAMES 8\n"
-        unit.write_text(PREAMBLE + context + "\n" + defines + "\n".join(extract_function(source, n) for n in names) + MAIN)
+
+        unit.write_text(PREAMBLE + active_rule() + "\n" + context + "\n" + defines + "\n".join(extract_function(source, n) for n in names) + MAIN)
         cls.binary = Path(cls.build.name) / "worker"
         flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0", "libvirt", "libxml-2.0"], text=True)
         flags = subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0", "libvirt", "libxml-2.0", "json-glib-1.0"], text=True)
@@ -467,6 +498,17 @@ class VmDeleteNvramTest(unittest.TestCase):
 
                     partial = scenario in ("fuser-missing", "fuser-exit2", "fuser-spawn-failure")
                     self.assertEqual("fuser partial" in result.stderr, partial, result.stderr)
+
+    def test_active_domain_is_destroyed_before_undefine(self):
+
+        for state in (1, 2, 3, 4, 6, 7, 5):
+            with self.subTest(state=state):
+                result = self.run_scenario(f"active-{state}")
+                self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
+
+    def test_failed_destroy_of_a_suspended_domain_blocks_the_delete(self):
+        result = self.run_scenario("destroy-failure-7")
+        self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
 
     def test_fuser_failure_log_keeps_reason(self):
 

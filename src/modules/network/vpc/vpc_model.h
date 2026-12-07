@@ -77,6 +77,8 @@ gboolean pcv_vpc_sources_cover_all_ipv4(GPtrArray *sources);
 gchar *pcv_vpc_ipv4_to_string(guint32 host_order_ip);
 
                                                                     
+gchar *pcv_vpc_dnsmasq_base_config(const gchar *bridge, const gchar *pid_path, const gchar *lease_path,
+                                   const gchar *range_start, const gchar *netmask, const gchar *gateway);
                                                                
 gchar *pcv_vpc_dnsmasq_conf_arg(const gchar *conf_path);
 
@@ -86,10 +88,12 @@ gchar *pcv_vpc_libvirt_metadata_payload(const gchar *metadata_xml,
                                         GError **error);
 
                                                                 
+#define PCV_VPC_NIC_FILTER_NAME "clean-traffic"
                                                                   
 gchar *pcv_vpc_interface_xml(const gchar *mac_address,
                              const gchar *bridge_name,
-                             gint bridge_mtu);
+                             gint bridge_mtu,
+                             const gchar *ip_address);
 gchar *pcv_vpc_ovn_interface_xml(const gchar *mac_address,
                                  const gchar *iface_id,
                                  gint bridge_mtu);

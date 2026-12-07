@@ -1,7 +1,7 @@
 # PureCVisor Single Edge 운영 가이드
-> **2026-11-18 공개 소스 기준 (2.2.1):** 2.2.0 이후의 Single Edge 기능을 담은 기능 릴리스입니다. VM 진단(`monitor.vm.diag`), ADMIN이 아닌 계정의 VM 읽기 범위와 VM 소유자 이관(`vm.owner.set`), 사용자·API 키 이름 규칙, 호스트 재부팅 뒤 PCV 관리 브리지 VM 보완 시작, 플러그인 API 내보내기가 포함됩니다.
-> DB에 열 두 개와 표 하나가 더해지고(`user_version`은 그대로) 비ADMIN의 VM 조회 결과, 이름 규칙, Prometheus 출력 형식이 바뀌었습니다. 변경 목록과 업그레이드·원복 안내는 저장소의 `CHANGELOG.md` 2.2.1 항목을 따릅니다.
-> 업그레이드 직후 ADMIN으로 소유자 없는 VM과 테넌트 없는 계정을 확인합니다(10.2 "업그레이드 절차(VM 읽기 범위, ADMIN)").
+> **2026-12-09 공개 소스 기준 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다.
+> 전에 성공하던 호출 일부를 이제 거절합니다. 변경 목록과 업그레이드·원복 안내는 저장소의 `CHANGELOG.md` 2.2.2 항목을 따릅니다.
+> 전용 업링크 브리지나 Local VPC를 쓰는 호스트는 업그레이드 전에 그 항목의 '업그레이드 시 확인할 점'을 먼저 확인합니다.
 
 > **2026-11-08 공개 소스 기준 (2.0.4):** 읽기 전용으로 붙인 컨테이너 볼륨이 컨테이너 안에서 읽기 전용으로 유지되도록 고친 보안 수정 릴리스입니다.
 > 새 기능은 없으며 데이터·설정 형식과 API는 그대로입니다. 변경 목록과 업그레이드 안내는 저장소의 `CHANGELOG.md` 2.0.4 항목을 따릅니다.
@@ -28,7 +28,7 @@
 > **2026-10-02 소스 기준:** 공개 제품 로직을 개발 main에 맞췄다. NVRAM·첫 알림 쿨다운 시정은 유지하며 LXC는 ZFS 전용이다. 공개 전용 Btrfs와 개발 main 미병합 후속 브랜치는 포함하지 않는다. [정합화 인계](../docs/operations/2026-10-02-public-main-sync-handoff.md)에서 이번 검증을 구분한다.
 
 
-> **Single Edge Edition** | 공개 배포용 독립 노드 가이드 | `purecvisorsd` | v2.2.1
+> **Single Edge Edition** | 공개 배포용 독립 노드 가이드 | `purecvisorsd` | v2.2.2
 >
 > **현재 범위**: 이 문서는 `purecvisor-single` 기준으로 정리되며, Single Edge에서 실제로 제공하는 기능과 운영 절차만 안내합니다.
 >
@@ -42,7 +42,7 @@
 > ACL/NAT 필터 전달까지입니다. 완결되지 않은 OVN/NFV Load Balancer와 VM 자동 포트 내부
 > helper는 공개 기능이 아니며, Local VPC의 선택형 OVN backend는 별도 지원 gate를 따릅니다.
 >
-> **문서 현행화(2026-11-18)**: 2.2.1 공개 소스 기준으로 최신 릴리스 기준(1.0), 프로젝트 통계 스냅샷(18.6)과 공개 소스·문서 현황(22.8)을 갱신했습니다. 공개 소스 검증 결과와 전체 감사·지원 환경 인증은 22.8절에서 구분합니다.
+> **문서 현행화(2026-12-09)**: 2.2.2 공개 소스 기준으로 최신 릴리스 기준(1.0), 프로젝트 통계 스냅샷(18.6)과 공개 소스·문서 현황(22.8)을 갱신했습니다. 공개 소스 검증 결과와 전체 감사·지원 환경 인증은 22.8절에서 구분합니다.
 >
 > **단축키**: `Ctrl+K`(또는 `/`, `Ctrl+Shift+F`) 통합 검색 팔레트 · `Ctrl+N` 또는 `n` 새 VM · `Ctrl+D` VM 설정 · `Ctrl+P` 환경설정 · `Ctrl+B` 사이드바 접기 · `F11` 전체 화면 · `?` 단축키 도움말 · `g` 대시보드 · `m` 운영 개요 · `Esc` 대화상자 닫기
 
@@ -78,13 +78,13 @@
 
 ### 1.0 최신 릴리스 기준
 
-현재 공개 제품 버전은 `2.2.1`입니다.<br>
+현재 공개 제품 버전은 `2.2.2`입니다.<br>
 단일 노드 배포 뒤 `purecvisorsd`는 항상 active여야 하고, NGINX는 선택형 외부 TLS 종료 모드에서만 active 조건입니다.<br>
 선택한 모드의 `/api/v1/health`, `/api/v1/version`과 BPF 상태 검사가 통과해야 합니다.
 
-**2026-11-18 공개 현황:** 공개 `2.2.1` 릴리스는 2.2.0 위에 VM 진단, ADMIN이 아닌 계정의 VM 읽기 범위와 소유자 이관, 사용자·API 키 이름 규칙, 부팅 뒤 PCV 관리 브리지 VM 보완 시작, 플러그인 API 내보내기와 Prometheus 출력 정정을 더한 기능 릴리스이며 Single Edge 범위를 유지합니다.
+**2026-12-09 공개 현황:** 공개 `2.2.2` 릴리스는 2.2.1 위에 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 더한 릴리스이며 Single Edge 범위를 유지합니다.
 
-게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2,675개(환경 의존 22개 생략)와 브라우저 UI 시험 755개가 통과했습니다. 패키지 검사, 격리된 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 실제 업그레이드·되돌림도 확인했습니다.
+게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다.
 
 지정 공개 소스 검증은 통과했지만 전체 소스 감사와 지원 환경 인증은 미완료이며, 전체 감사 판정은 `FAIL(미완료)`입니다. 회차별 결과와 GPU Passthrough 영상의 검증 범위는 [품질 게이트의 공개 현황](/ko/development/quality-gates/#228-2026-09-15-공개-소스문서-현황)을 따릅니다.
 
@@ -294,12 +294,12 @@ curl -s http://127.0.0.1:8080/api/v1/health | python3 -m json.tool
     },
     "status": "ok",
     "service": "purecvisorsd",
-    "version": "2.2.1",
+    "version": "2.2.2",
     "node_name": "purecvisor-edge-01"
 }
 ```
 
-제품 버전은 `2.2.1`, canonical Git/GitHub 릴리스 태그는 `v2.2.1`이다.<br>
+제품 버전은 `2.2.2`, canonical Git/GitHub 릴리스 태그는 `v2.2.2`이다.<br>
 소스 기준 단일 값은 `include/purecvisor/version.h`의 `PCV_PRODUCT_VERSION`이며, `/api/v1/health`, `/api/v1/version`, `pcvctl --version`, Prometheus `purecvisor_info`,
 Web UI config와 HTML 정적 자산 query string은 같은 릴리스 단위로 맞춘다.<br>
 `/api/v1` 같은 API path, OpenAPI spec version, Prometheus text format version, 라이브러리 ABI symbol은 제품 버전이 아니므로 별도 계약으로 유지한다.
@@ -362,7 +362,7 @@ echo '{"jsonrpc":"2.0","method":"monitor.fleet","params":{},"id":"1"}' \
 
 ### 2.1 솔루션 권장사항 — Ubuntu 26.04.1 LTS
 
-PureCVisor 2.2.1 Single Edge의 공개 설치 기준은 Ubuntu Server 26.04.1 LTS(Resolute Raccoon) `amd64`입니다.
+PureCVisor 2.2.2 Single Edge의 공개 설치 기준은 Ubuntu Server 26.04.1 LTS(Resolute Raccoon) `amd64`입니다.
 Ubuntu 26.04 LTS는 2031년 4월까지 표준 보안 업데이트와 중요 수정이 제공되며, 26.04.1 설치 이미지는 26.04 출시 이후의 설치·기본 플랫폼 수정 사항을 포함합니다.
 
 > **설치 기준**
@@ -527,11 +527,11 @@ SSH 연결만 있는 상태에서 `netplan apply`를 바로 실행하지 않습�
 sha256sum -c SHA256SUMS --ignore-missing
 
 # 의존성 자동 해결 포함 설치
-sudo apt install -y ./purecvisor-single_2.2.1_amd64.deb
+sudo apt install -y ./purecvisor-single_2.2.2_amd64.deb
 
 # 선택: 같은 릴리스의 BPF 객체(BPF LSM 감사)
 sudo install -d -m 0755 /usr/lib/purecvisor/bpf
-sudo tar -xzf purecvisor-single-bpf_2.2.1_amd64.tar.gz -C /usr/lib/purecvisor/bpf
+sudo tar -xzf purecvisor-single-bpf_2.2.2_amd64.tar.gz -C /usr/lib/purecvisor/bpf
 
 # 최초 설치는 sample 기반 daemon.conf를 만들고 서비스는 enable만 한다.
 sudoedit /etc/purecvisor/daemon.conf
@@ -550,7 +550,7 @@ pcvctl --version
 - 업그레이드: 새 `.deb`로 같은 명령 재실행.<br>
 기존 `daemon.conf`는 보존된다.<br>
 (conffile을 묻지 않고 처리하려면 `-o Dpkg::Options::=--force-confold`(기존 유지) 또는 `-o Dpkg::Options::=--force-confnew`(새 파일 채택)를 붙인다).<br>
-2.1.0·2.2.0에서 2.2.1으로 올릴 때는 같은 명령 뒤 `sudo systemctl restart purecvisorsd`로 실행 중인 데몬을 새 바이너리로 바꾼다(기동 때 DB에 열 두 개와 표 하나를 더하며 `user_version`은 그대로). 2.2.1의 VM 읽기 범위·이름 규칙·Prometheus 출력 변경은 `CHANGELOG.md` 2.2.1의 '업그레이드 시 확인할 점'을 따른다.<br>
+2.2.0·2.2.1에서 2.2.2로 올릴 때는 같은 명령 뒤 `sudo systemctl restart purecvisorsd`로 실행 중인 데몬을 새 바이너리로 바꾼다. 올리기 전에 `CHANGELOG.md` 2.2.2의 '업그레이드 시 확인할 점'(전용 업링크의 NetworkManager, Local VPC 필터, 거절되는 호출)을 따른다.<br>
 2.0.4 이하에서 올릴 때는 먼저 `sudo systemctl stop purecvisorsd`로 정지하고 `/var/lib/purecvisor/*.db*`(WAL 포함)를 백업한 뒤 설치·시작하며, `CHANGELOG.md` 2.1.0의 '업그레이드 시 확인할 점'(DB 자동 이관·모든 사용자 한 번 재로그인·새 systemd 파일 두 개)도 함께 적용한다.<br>
 패키지 설치는 실행 중인 데몬을 재시작하지 않는다.<br>
 같은 버전을 다시 설치할 때는 `sudo apt install --reinstall ./purecvisor-single_<버전>_amd64.deb`를 사용한다.
@@ -1389,7 +1389,7 @@ NODE_IPV4="<configured-management-ipv4>"
 curl -ksS "https://${NODE_IPV4}/api/v1/health" \
   | jq '{status,service,version,node_name,tls:.checks.tls}'
 curl -ksS -o /tmp/pcv-live-app.bundle.js \
-  "https://${NODE_IPV4}/ui/app.bundle.js?v=2.2.1"
+  "https://${NODE_IPV4}/ui/app.bundle.js?v=2.2.2"
 
 sha256sum ui/app.bundle.js \
   /usr/local/share/purecvisor/ui/app.bundle.js \
@@ -1400,7 +1400,7 @@ rg -n "iconify|code\.iconify|api\.iconify|api\.unisvg|api\.simplesvg|cdn\.jsdeli
 ```
 
 세 SHA-256 값은 같아야 하며 외부 런타임 참조를 찾는 `rg` 명령은 결과가 없어야 합니다.
-health의 `status=ok`, `version=2.2.1`, TLS `mode=internal`, `enabled=true`, `degraded=false`, `status=ok`를 확인합니다.
+health의 `status=ok`, `version=2.2.2`, TLS `mode=internal`, `enabled=true`, `degraded=false`, `status=ok`를 확인합니다.
 
 ### 2.9 logrotate 설정
 
@@ -1654,7 +1654,7 @@ sudo curl --fail --silent --show-error --cacert /etc/purecvisor/pki/node.crt \
 sudo pcvctl vm list
 ```
 
-서비스는 `active/running`, health는 `status=ok`·`version=2.2.1`·`cluster=false`인지
+서비스는 `active/running`, health는 `status=ok`·`version=2.2.2`·`cluster=false`인지
 확인합니다. libvirt·TLS·BPF 세부 상태도 확인하고 `https://<관리-IPv4>/ui/`에서 로그인합니다.
 최초 자체서명 인증서는 hostname·관리 주소를 확정한 뒤 생성하며, HTTPS 검사에서 신뢰와
 SAN 주소가 일치해야 합니다. 외부 접속은 관리망에서 443/tcp를 허용하고 평문 8080은
@@ -1762,7 +1762,7 @@ raw·qcow2·qcow 파일을 쓸 수 있다. source가 없거나 변환이 실패�
 `qemu-img info`로 검사해 다음은 거부한다: backing file이 있는 이미지, external data file이 있는 qcow2, raw·qcow2·qcow가 아닌
 형식, 30초 안에 조회되지 않거나 조회에 실패한 파일. 이름이 `.raw`여도 내용으로 판별한다. backing file이 있는 이미지는
 `qemu-img convert`로 합쳐 올린다. `vm.import.ova`의 디스크는 `create-type`이 `monolithicSparse`·`streamOptimized`이고 모든 extent가
-자기 파일인 vmdk만 받는다. OVF의 `ovf:href`는 경로 구분자가 없는 파일 이름이어야 하고, `.ovf`와 vmdk는 심볼릭 링크가 아닌 일반 파일이어야 한다.
+자기 파일인 vmdk만 받는다. OVF의 `ovf:href`는 경로 구분자가 없는 파일 이름이어야 하고, `.ovf`와 vmdk는 심볼릭 링크가 아닌 일반 파일이어야 한다. 가져온 VM의 소유자는 `vm.create`와 같이 요청한 사용자다. 소유자가 없는 호출(호스트 root의 `pcvctl`)로 가져온 VM은 전처럼 소유자가 없다 — 필요하면 ADMIN이 `vm.owner.set`으로 지정한다. 소유자를 정의 XML에 넣지 못하면 가져오기가 실패하고 VM을 만들지 않는다.
 
 Web UI는 생성 Job이 실패하면 서버가 기록한 사유를 보인다. 기다리는 시간 안에 끝나지 않으면 `완료 미확인 + job_id`로 남는다.
 
@@ -1869,6 +1869,24 @@ backend를 요구하기 때문에 해당 시정 전에는 **도메인 정의 자
 
 ### 3.2 VM 라이프사이클
 
+#### 시작할 때 브리지 지정 (`vm.start` `bridge_name`)
+
+`vm.start`의 `bridge_name`은 `device.nic.attach`와 같은 검사를 같은 순서로 받습니다: 브리지 이름 규칙(JSON `null`을 포함해 문자열이 아니거나 규칙 밖이면 −32602), VPC가 관리하는 브리지 거절(역할과 무관, −32002), OPERATOR 자원 경계(테넌트에 허용되지 않은 브리지는 −32006). 거절하면 VM을 켜지 않습니다. 생략하거나 빈 문자열이면 NIC를 붙이지 않고 전과 같이 켭니다.
+
+**업그레이드 확인 — Local VPC를 쓰는 호스트.** 이 검사는 새 요청만 막고 이미 만든 객체는 바꾸지 않습니다. Local VPC(Linux backend)를 쓰는 호스트는 업그레이드 뒤 한 번, VPC subnet 브리지(`pcvs`로 시작)를 쓰는 객체가 attachment뿐인지 확인합니다.
+
+```bash
+# VM: pcvs 브리지의 NIC — 각 MAC 이 그 VM 의 VPC attachment(웹 UI 인프라 > Local VPC)와 같은지 본다
+for d in $(sudo virsh list --all --name); do
+  sudo virsh domiflist "$d" | grep pcvs | sed "s/^/$d live: /"
+  sudo virsh domiflist "$d" --inactive | grep pcvs | sed "s/^/$d config: /"
+done
+# 컨테이너: 결과가 한 줄도 없어야 한다
+sudo grep -H -E '^[[:space:]]*lxc\.net\.[0-9]+\.link[[:space:]]*=[[:space:]]*pcvs' /var/lib/lxc/*/config
+```
+
+attachment에 없는 NIC가 나오면 그 NIC를 떼고, 컨테이너가 나오면 그 컨테이너의 네트워크 설정을 다른 브리지로 바꿉니다.
+
 #### Web UI에서 VM 삭제
 
 가상 머신 화면에서 VM을 선택한 뒤 상단 **VM 삭제**를 누릅니다. 여러 VM은 목록 또는
@@ -1972,6 +1990,17 @@ echo '{"jsonrpc":"2.0","method":"vm.rename","params":{
 },"id":"1"}' \
   | nc -U /var/run/purecvisor/daemon.sock | python3 -m json.tool
 ```
+
+#### 게스트 절전(pmsuspended)
+
+게스트 운영체제가 스스로 절전하면(예: Windows의 절전) VM은 꺼진 것이 아닙니다. QEMU 프로세스와 게스트 메모리가 남아 있고
+디스크도 계속 쥐고 있습니다. 한 상태가 화면마다 다른 이름으로 보입니다: VM 목록은 `PMSUSPENDED`, VM 진단 패널은
+"일시정지", VM inspection은 `paused`입니다.
+
+- **깨우기는 Start입니다**(`pcvctl vm start <이름>` 또는 UI의 시작). 데몬이 게스트를 한 번 깨우고 2초 안에 `running`이 되는지 확인합니다([ADR-0066](../docs/adr/0066-vm-start-pm-wakeup.md)). 실패하면 작업이 실패로 끝나며, 상태를 다시 확인하고 다시 시도할 수 있습니다. `running`은 전원 상태일 뿐 게스트 에이전트나 서비스가 준비됐다는 뜻이 아닙니다.
+- **Resume은 적용되지 않습니다.** `pmsuspended`는 `vm.pause`로 멈춘 상태가 아니어서 `VM '<이름>' is not paused.`로 거절됩니다.
+- **스냅샷 롤백·백업 복원·삭제는 켜진 VM으로 다룹니다.** 롤백과 복원은 먼저 종료를 요청하고 5초 안에 꺼지지 않으면 강제 종료한 뒤 디스크를 되돌리며, 원래 켜져 있던 VM처럼 다시 시작을 요청합니다. 삭제는 강제 종료한 뒤 지웁니다. 절전 중인 게스트는 종료 요청에 응답하지 못할 수 있으므로, **강제 종료되면 게스트 메모리에만 있던 작업은 사라집니다.** 보존해야 하면 먼저 Start로 깨워 게스트 안에서 정상 종료합니다.
+- **정지를 확인하지 못하면 디스크를 되돌리지 않습니다**(켜진 VM 모두에 해당). 롤백·백업 복원은 libvirt에 연결할 수 없거나, VM 조회·상태 조회가 실패하거나, 강제 종료 뒤에도 `shut off`를 확인하지 못하면 실패하고 디스크는 바뀌지 않습니다(`… Disk was not changed.`). libvirt에 등록되지 않은 이름의 ZFS 롤백·복원은 전처럼 진행합니다. 종료를 요청한 뒤 거절된 ZFS 롤백·복원은 원래 켜져 있던 VM의 다시 시작을 요청하므로 VM 상태를 확인하고, 원인을 해결한 뒤 다시 실행합니다.
 
 #### 호스트 재부팅 뒤 자동 시작
 
@@ -2251,6 +2280,8 @@ pcvctl snapshot rollback web-prod before-upgrade
 pcvctl snapshot delete web-prod before-upgrade
 ```
 
+ZFS 스냅샷 롤백과 백업 복원은 VM에 managed save 이미지(`virsh managedsave`처럼 제품 밖에서 저장한 게스트 메모리)가 있거나 있는지 조회하지 못하면 디스크를 되돌리지 않고 실패합니다(`the VM has a managed save image …`·`managed save query failed …`). 이 경우 VM을 한 번 시작했다가 정지한 뒤 다시 시도합니다. 시작이 실패하면 `virsh managedsave-remove <VM>`으로 이미지를 지울 수 있으며, 저장된 게스트 메모리는 사라집니다.
+
 #### 일괄 삭제
 
 prefix 패턴 필터와 최근 N개 보존 옵션을 지원합니다.
@@ -2398,6 +2429,8 @@ sudo zfs promote rpool/web-staging
 promote 뒤에는 원본이 클론 쪽 스냅샷에 의존한다.
 
 ### 3.6 OVA 내보내기 / 가져오기
+
+> OVA 가져오기에는 호스트의 `virt-install`(`virtinst` 패키지)이 필요합니다. deb 패키지는 이를 의존성으로 요구하지 않으므로(전부터) 따로 설치합니다 — 없으면 가져오기 Job이 VM 정의 생성 단계에서 실패합니다.
 
 ```bash
 # OVA 내보내기 (qemu-img VMDK 변환 + OVF + tar)
@@ -2641,6 +2674,8 @@ echo '{"jsonrpc":"2.0","method":"container.create","params":{
 > **fire-and-forget**: 컨테이너 생성/시작/중지/삭제는 모두 fire-and-forget 패턴으로 즉시 응답합니다.
 
 새 컨테이너 이름은 `-`로 시작할 수 없습니다. `pcvctl`은 사용법 오류(exit 2)로, RPC `container.create`·`container.clone`(`dest`)은 −32602로 끝납니다. `--image`를 생략하면 `ubuntu:22.04`입니다. 예전 가이드대로 만들어 이름이 `--name`이 된 컨테이너는 `pcvctl container destroy --name`으로 지울 수 있습니다.
+
+`container.create`는 VPC가 관리하는 브리지를 역할과 무관하게 −32002로 거절합니다(2026-11-27부터 — 전에는 받던 요청입니다).
 
 `container.create`는 브리지를 `network_bridge`로 받으며 `bridge`는 같은 뜻의 별칭입니다(웹 UI가 `bridge`를 보냅니다). 둘 다 보내면 값이 같아야 하고 다르면 −32602입니다. 별칭도 `network_bridge`와 같은 이름 검증·OPERATOR 자원 경계 판정을 받습니다 — 허용되지 않은 브리지는 −32006입니다(예전에는 UI가 고른 브리지가 조용히 무시되고 기본 브리지에 붙었습니다).
 
@@ -2905,7 +2940,7 @@ echo '{"jsonrpc":"2.0","method":"container.env.set","params":{
   "value": "postgresql://localhost:5432/app"
 },"id":"1"}' | nc -U /var/run/purecvisor/daemon.sock | python3 -m json.tool
 
-# 환경변수 목록
+# 환경변수 목록 (ADMIN 전용 — 응답에 값이 그대로 담긴다)
 echo '{"jsonrpc":"2.0","method":"container.env.list","params":{
   "name": "app-ctr"
 },"id":"1"}' | nc -U /var/run/purecvisor/daemon.sock | python3 -m json.tool
@@ -3067,7 +3102,11 @@ pcvctl storage pool list
 
 > **`pcvctl storage pool`에는 `list`만 있습니다.** 풀 생성·스크럽·삭제는 RPC(또는 REST·웹 UI)로만 합니다.
 
-Web UI 풀 생성 화면은 디스크를 공백으로 구분해 받고, 구성(Stripe·Mirror·RAIDZ·RAIDZ2)을 반드시 고르게 합니다. Stripe는 중복이 없어 디스크 하나가 고장 나면 풀 전체를 잃으므로 기본값으로 두지 않습니다. RPC의 `disks`는 문자열 배열이며, 배열이 아니거나 문자열이 아닌 원소가 있으면 `-32602`입니다. `vdev_type`은 `mirror`, `raidz`, `raidz1`, `raidz2`, `raidz3`이고, 빈 문자열이나 생략은 stripe입니다. 그 밖의 값은 `zpool`을 부르기 전에 `-32602`입니다.
+Web UI 풀 생성 화면은 디스크를 공백으로 구분해 받고, 구성(Stripe·Mirror·RAIDZ·RAIDZ2)을 반드시 고르게 합니다. Stripe는 중복이 없어 디스크 하나가 고장 나면 풀 전체를 잃으므로 기본값으로 두지 않습니다. RPC의 `disks`는 문자열 배열이며, 배열이 아니거나 문자열이 아닌 원소가 있으면 `-32602`입니다. `vdev_type`은 `mirror`, `raidz`, `raidz1`, `raidz2`, `raidz3`이고, 빈 문자열이나 생략은 stripe입니다. 그 밖의 값은 `zpool`을 부르기 전에 `-32602`입니다. `name`이나 `disks`의 원소가 `-`로 시작해도 `-32602`입니다.
+
+생성은 `zpool create`를 **강제 옵션 없이** 부릅니다. 디스크에 파일 시스템이나 다른 풀의 표지가 남아 있거나, 디스크가 사용 중이거나, 구성에 크기가 크게 다른 디스크를 섞는 경우처럼 `zpool`이 거절하는 생성은 실패하고 오류에 `zpool`의 사유가 담깁니다. 그 디스크의 내용이 필요 없다는 것을 확인했을 때에만 운영자가 호스트에서 직접 디스크를 정리한 뒤 다시 시도합니다. 제품에는 강제 생성 선택지가 없습니다.
+
+`zpool`의 거절 글에는 `-f`를 쓰면 덮어쓸 수 있다는 안내가 실릴 수 있습니다. 제품은 강제 덮어쓰기를 제공하지 않습니다 — 그 디스크를 쓰려면 운영자가 내용을 확인한 뒤 직접 지웁니다. 거절의 범위는 `zpool`이 디스크에서 읽는 표지까지입니다. 블록 장치에서는 파일 시스템 서명과 다른 풀의 표지를 거절하지만, 파일 vdev에서는 `zpool`이 ZFS 표지만 봅니다. 마운트 중인 장치의 생성 실패는 새로 생긴 보호가 아닙니다 — 전에도 커널이 장치를 사용 중으로 막았습니다.
 
 RPC 직접 호출:
 
@@ -3089,10 +3128,12 @@ pcvctl storage health pcvpool
 echo '{"jsonrpc":"2.0","method":"storage.pool.scrub","params":{"name":"pcvpool"},"id":"1"}' \
   | nc -U /var/run/purecvisor/daemon.sock | python3 -m json.tool
 
-# 풀 삭제 (풀 안의 데이터셋·스냅샷이 즉시 영구 삭제됩니다)
+# 풀 삭제 — 비어 있고 제품 설정이 가리키지 않는 풀만 지워집니다(아래 설명)
 echo '{"jsonrpc":"2.0","method":"storage.pool.destroy","params":{"name":"datapool"},"id":"1"}' \
   | nc -U /var/run/purecvisor/daemon.sock | python3 -m json.tool
 ```
+
+`storage.pool.destroy`는 다음이면 거절하고 아무것도 지우지 않습니다: 데이터셋·볼륨·스냅샷이 남아 있음, 풀 루트에 파일이 남아 있음, 풀 루트가 마운트되지 않아 파일이 없는지 확인할 수 없음, 제품 설정이 그 풀을 가리킴(`storage.zvol_pool`·`storage.container_pool`·`storage.pool`, 또는 `storage.image_dir`·`storage.iso_dirs`·`container.lxc_path`·`backup.backup_dir`이 풀 루트 아래), 확인 명령이 실패함. 풀 루트의 마운트 지점이 절대 경로가 아니거나(`legacy` 등) 확인 명령이 5초를 넘겨도 거절합니다. 풀 루트를 마운트하지 않는 구성(`mountpoint=none` 등)은 하위를 모두 지워도 거절되므로, 루트를 마운트한 뒤 다시 시도하거나 호스트에서 `zpool`을 직접 씁니다. 다른 생성·삭제 작업이 풀을 쓰고 있으면 `-32004`가 오니 잠시 뒤 다시 시도합니다. 사용 중인 풀은 `zpool destroy`(강제 `-f` 없음)가 거절합니다. 강제 인자는 없습니다. 설정에는 기본값이 있어 **기본 설정의 `pcvpool`은 제품으로 지울 수 없습니다** — 정말 없애려면 설정을 먼저 바꾸거나 호스트에서 `zpool`을 직접 씁니다.
 
 #### 용량 예측
 
@@ -3132,7 +3173,9 @@ pcvctl storage zvol create pcvpool/vms/new-disk --size 50G
 pcvctl storage zvol delete pcvpool/vms/old-disk
 ```
 
-같은 풀의 `zfs create`·`zfs destroy`는 VM 생성·삭제, 컨테이너, 스냅샷 삭제를 통틀어 한 번에 하나씩 돈다. 긴 삭제가 끝날 때까지 VM·컨테이너 생성·삭제 같은 Job은 최대 5분 기다린다. 응답을 바로 돌려주는 RPC(`storage.zvol.create`·`delete`, `vm.snapshot.delete`·`delete_all`, `container.snapshot.delete`)는 5초만 기다리고 `-32004`("풀 사용 중, 다시 시도")로 끝난다. 어느 쪽이든 시간을 넘기면 그 `zfs` 명령은 돌지 않은 채 실패하므로 다시 시도하면 된다. 여러 단계로 된 Job은 앞 단계가 이미 끝났을 수 있으니 Job 결과를 확인한다. 대기는 지표 `purecvisor_zfs_pool_lock_wait_ms`·`purecvisor_zfs_pool_lock_contentions_total`에서 볼 수 있다.
+삭제는 정의된 VM(꺼진 VM 포함)이나 실행 중인 VM의 디스크 설정(`backingStore`·`mirror`·cdrom 포함)이 그 zvol을 가리키면 거절합니다. `/dev/zvol/…` 경로, 파티션 표기, 같은 장치를 가리키는 `/dev/zdN`·링크를 모두 봅니다. VM 정의를 읽을 수 없어 확인하지 못해도 거절합니다. 강제 인자는 없습니다 — 먼저 VM 정의에서 그 디스크를 뺍니다. libvirt 저장소 볼륨 표기(`<disk type='volume'>`)와 컨테이너 설정은 보지 않습니다.
+
+같은 풀의 `zfs create`·`destroy`·`snapshot`·`rollback`·`clone`·`rename`은 VM·컨테이너 생성·삭제, 스냅샷·롤백, VM 복제·이름 변경, 백업·복원을 통틀어 한 번에 하나씩 돈다(`zfs send`·`recv`는 대상이 아니다). 긴 삭제가 끝날 때까지 VM·컨테이너 생성·삭제 같은 Job은 최대 5분 기다린다. 응답을 바로 돌려주는 RPC(`storage.zvol.create`·`delete`, `vm.snapshot.create`·`delete`·`delete_all`, `container.snapshot.create`·`delete`)는 5초만 기다리고 `-32004`("풀 사용 중, 다시 시도")로 끝난다. `vm.snapshot.rollback`·`container.snapshot.rollback`은 전원·정지를 먼저 한 뒤 도는 단계라 Job처럼 풀 락을 길게(최대 5분) 기다린다 — 짧게 기다려 실패하면 끄기만 하고 롤백은 못 하기 때문이다. `vm.rename`은 기다리지 않고, 풀이 사용 중이면 같은 문구로 실패한다(실패한 이름 변경의 되돌리기는 풀이 사용 중이어도 실행한다). 어느 쪽이든 풀 락 대기 한도(5초·5분)를 넘기면 그 `zfs` 명령은 돌지 않은 채 실패하므로 다시 시도하면 된다. 롤백은 클라이언트 응답 상한(`container.snapshot.rollback`은 CLI·REST 75초·웹 UI 80초, `vm.snapshot.rollback`은 REST 8초·CLI 10초)이 롤백의 풀 락 대기(최대 300초)보다 먼저 끝날 수 있다 — 클라이언트에는 실패로 보여도 서버는 게스트를 끈 채 기다렸다가 락을 얻으면 롤백하고 다시 켠다. 그동안의 재시도는 `-32004`라 두 번 되돌리지 않는다. 결과는 VM·컨테이너 상태와 감사 기록으로 확인한다. 여러 단계로 된 Job은 앞 단계가 이미 끝났을 수 있으니 Job 결과를 확인한다. 대기는 지표 `purecvisor_zfs_pool_lock_wait_ms`·`purecvisor_zfs_pool_lock_contentions_total`에서 볼 수 있다.
 
 RPC 직접 호출:
 
@@ -3515,6 +3558,8 @@ ip -br link
 `bridge/dedicated`는 관리 NIC를 자동 변환하지 않는다. 서버는 IPv4 주소, link-local 외 IPv6
 주소, IPv4/IPv6 기본 경로, 기존 master가 있거나 bond/VLAN이거나 상태를 확정할 수 없는
 NIC를 거부한다.
+NetworkManager가 관리하는 NIC도 거부한다. 제품은 NetworkManager 설정을 쓰지 않는다 — 조건과 운영자
+절차는 아래 "전용 업링크와 NetworkManager"를 본다.
 호스트 관리 IP·route·DNS를 Linux bridge로 옮기려면 Web UI/RPC가 아니라 사용 중인
 Netplan/NetworkManager/systemd-networkd의 선언적 설정과 out-of-band 복구 수단을 사용한다.
 `network bind`는 원자 rollback을 제공할 수 없어 deprecated·차단되며, 물리 NIC 연결은
@@ -3535,6 +3580,188 @@ shared bridge는 고정 guest MAC이나 IP를 미리 만들지 않는다. 각 KV
 NIC를 분리·원상복구한 뒤 원하는 모드로 다시 생성한다. 일반 삭제 경로도 desired state가
 없는 host uplink를 발견하면 네트워크를 건드리지 않고 거부한다. physical bridge의
 DHCP 활성화도 차단되며 게스트 주소 할당은 upstream 네트워크가 담당한다.
+
+#### 전용 업링크와 NetworkManager
+
+제품은 NetworkManager 설정을 쓰지 않습니다. 설정 파일을 만들거나 고치지 않고 `nmcli`로 설정을 바꾸지도
+않으며, NetworkManager의 상태만 읽습니다. NetworkManager가 관리하는 NIC는 `bridge/dedicated`의 업링크로
+받지 않습니다 — 그런 NIC를 브리지 포트로 넣으면 재부팅 때 NetworkManager의 자동 DHCP 프로필이 포트를
+브리지에서 떼어 냅니다. NIC를 NetworkManager 관리 밖에 두는 일은 운영자가 합니다(아래 "운영자 절차").
+
+| 경로 | NetworkManager가 그 NIC를 관리 중이거나 상태를 알 수 없을 때 |
+|------|------|
+| 생성(`network create --uplink-mode dedicated`) | 거부합니다. 아무것도 만들거나 바꾸지 않습니다 |
+| 기동 복원 — 브리지가 없거나 NIC가 포트에서 떨어져 있다 | 복원하지 않습니다. 브리지도 만들지 않고, 이미 있는 브리지는 그대로 둡니다. 기동 로그에 실패 줄을 남깁니다 |
+| 기동 복원 — NIC가 이미 그 브리지의 포트다 | 포트를 그대로 두고 기동 로그에 경고 줄만 남깁니다. 이대로 재부팅하면 윗줄의 경우가 됩니다 |
+| 삭제 | NetworkManager를 묻지도 건드리지도 않습니다. 브리지를 지워도 NetworkManager 설정은 그대로입니다 |
+
+이 절의 `unmanaged`는 NetworkManager의 장치 상태(`nmcli device`의 STATE 열)입니다. 일반 삭제 오류에 나오는
+`unmanaged host uplink`는 "제품이 관리하지 않는 호스트 업링크"라는 다른 뜻입니다.
+
+**통과 조건.** 다음 가운데 하나일 때만 NIC를 받습니다. 그 밖은 거부하고, 상태를 읽지 못해도 거부합니다.
+
+1. NetworkManager가 설치돼 있지 않다 — `/etc/NetworkManager`가 없다.
+2. NetworkManager 유닛이 꺼져 있다 — `systemctl is-enabled NetworkManager.service`가 `disabled`·`masked`·`masked-runtime`·`not-found` 가운데 하나이고 `systemctl is-active NetworkManager.service`가 `inactive`나 `failed`다.
+3. NetworkManager 기동이 끝났고 그 NIC가 `unmanaged`다 — `nmcli -t -f RUNNING,STARTUP general`이 `running:started`이고 `nmcli -t -f DEVICE,STATE device`에서 그 NIC의 상태가 `unmanaged`다.
+
+제품이 실행하는 명령은 위 넷뿐입니다. 한 번의 판정에 쓰는 조회의 기한은 모두 합쳐 15초이고, 남은 시간을 초 단위로
+올려 주기 때문에 2초 안쪽으로 더 걸릴 수 있습니다.
+
+**거부 문구와 조치.** 오류는 `dedicated uplink '<NIC>' refused: <사유>; see guide section "전용 업링크와 NetworkManager"` 꼴입니다. 기동 로그에서는 앞에 브리지 이름이 붙습니다.
+
+| 뜻 | 오류 문구의 사유 | 조치 |
+|------|------|------|
+| NetworkManager가 그 NIC를 관리합니다(`disconnected`·`unavailable`·`connected` 등). 연결 프로필의 autoconnect만 끈 NIC도 관리 중입니다 | `NetworkManager manages this device (state '<상태>')` | 아래 "운영자 절차"로 NIC를 NetworkManager 관리 밖에 둡니다. NIC가 이미 브리지 포트이고 상태가 `connecting`이면 "이미 브리지 포트이고 `connecting`인 NIC"를 따릅니다 |
+| NetworkManager의 장치 목록에 그 NIC가 없습니다 | `device is not in the NetworkManager device list` | NIC 이름과 장치가 있는지 확인합니다(`ip link`, `nmcli device`). 방금 생긴 장치면 잠시 뒤 다시 시도합니다 |
+| NetworkManager 기동이 끝나지 않았습니다 | `NetworkManager is still starting` | 기동이 끝난 뒤 다시 시도합니다. 부팅 때마다 나오면 아래 "부팅 순서 전제"를 확인합니다. 업그레이드 뒤라면 전용 NIC 자신이 원인일 수 있습니다 — 아직 NetworkManager가 관리하는 NIC의 자동 DHCP 프로필이 임대를 받지 못하면 `wait-online`이 실패해 이 사유가 나옵니다. 이 NIC는 대개 이미 브리지 포트이므로 조치는 아래 "이미 브리지 포트이고 `connecting`인 NIC"를 따릅니다 |
+| NetworkManager 유닛이 enabled인데 아직 돌지 않습니다(`is-enabled`가 `enabled`나 `enabled-runtime`이고 `is-active`가 `active`가 아닙니다) | `NetworkManager is enabled but not running yet` | NetworkManager가 뜬 뒤 다시 시도합니다. 부팅 때마다 나오면 아래 "부팅 순서 전제"를 확인합니다 |
+| 조회가 실패했거나 조회 시간이 다했습니다. 유닛이 enabled로 읽히지 않는데 NetworkManager의 답도 받지 못한 경우도 여기입니다 | `NetworkManager state could not be read` | 위 통과 조건의 네 명령을 직접 실행해 답이 오는지 확인한 뒤 다시 시도합니다. NetworkManager를 쓰지 않는 호스트면 아래 "알려진 한계"의 "NetworkManager를 쓰지 않는데 `/etc/NetworkManager`가 있는 호스트" 항목을 봅니다 |
+
+아래 두 사유는 괄호 안에 읽은 값을 싣습니다 — `(is-enabled '…', is-active '…', general '…')`.
+
+NIC를 이미 `unmanaged`로 둔 호스트에서 표의 아래 네 사유가 나오면 설정을 다시 할 일이 아닙니다.
+NetworkManager가 기동을 마친 뒤 다시 시도합니다.
+
+**운영자 절차 — NIC를 NetworkManager 관리 밖에 둔다.** 제품이 대신 하지 않습니다.
+
+① `/etc/NetworkManager/conf.d/` 아래 운영자 자신의 파일에 적습니다(파일 이름은 운영자가 정합니다).
+
+```ini
+[keyfile]
+unmanaged-devices+=interface-name:enp5s0
+```
+
+- NIC가 여럿이면 한 줄에 `;`로 잇습니다: `unmanaged-devices+=interface-name:enp5s0;interface-name:enp6s0`.
+- `=`가 아니라 `+=`입니다. `=`는 배포판이나 netplan이 둔 unmanaged 목록을 대체해 다른 NIC를 NetworkManager에 넘깁니다.
+
+② 지금 세션에 반영합니다. **NIC가 이미 브리지 포트이고 상태가 `connecting`이면 ②를 하지 말고 아래 "이미 브리지 포트이고
+`connecting`인 NIC"를 따릅니다.**
+
+```bash
+sudo nmcli general reload conf
+sudo nmcli device set enp5s0 managed no
+```
+
+③ 그 NIC가 `unmanaged`이고 **다른 장치의 상태가 그대로인지** 확인합니다. ①을 하기 전에 같은 명령의 출력을
+떠 두고 견줍니다.
+
+```bash
+nmcli -t -f DEVICE,STATE device
+```
+
+**이미 브리지 포트이고 `connecting`인 NIC.** 이 변경 전의 빌드로 만든 전용 브리지에서, NetworkManager가 그
+NIC를 계속 관리하며 자동 DHCP를 기다리는 호스트입니다. 두 명령으로 알아봅니다.
+
+```bash
+nmcli -t -f DEVICE,STATE device     # enp5s0:connecting (getting IP configuration)
+ip -br link show master br0         # 그 NIC 가 전용 브리지(br0)의 포트로 나온다
+```
+
+이 상태에서는 ②가 듣지 않았습니다(2026-11-27 실측, NetworkManager 1.54.3): `nmcli general reload conf`는
+60초 시간 초과로 끝났고, `nmcli device disconnect`도 시간 초과였으며, `nmcli device set <NIC> managed no`는 종료 코드
+0인데 장치 상태가 `connecting` 그대로였습니다. 원인은 확정하지 못했습니다. 시도하는 동안 브리지 포트는 붙은 채였습니다.
+`NetworkManager --print-config`에 `interface-name:<NIC>`가 보여도 적용됐다는 뜻이 아닙니다 — 판정은 장치 상태로 합니다.
+
+성립한 방법은 **①의 파일을 둔 채 호스트를 재부팅하는 것**입니다(같은 호스트에서 재부팅 2회 중 2회). 부팅할 때
+NetworkManager가 파일을 읽어 NIC를 `unmanaged`로 두었고, 브리지 포트가 유지됐으며, 데몬 기동 로그에 경고 줄이
+없었습니다.
+
+1. ①의 파일을 적고 `NetworkManager --print-config | grep unmanaged-devices`에 `interface-name:<NIC>`가 있는지 봅니다.
+   이름이 틀리면 재부팅 뒤 그 브리지의 복원이 거부되고 게스트가 망을 잃습니다.
+2. 점검 시간에 재부팅합니다. 게스트가 모두 꺼집니다. 그 NIC가 호스트의 접속 경로가 아닌지 먼저 확인합니다.
+3. 부팅 뒤 ③의 명령으로 `unmanaged`와 다른 장치의 상태를 보고, `ip -br link show master <브리지>`로 포트를, 저널의
+   `physical bridge reconcile` 줄이 없는지를 봅니다.
+
+다른 NetworkManager 버전과 다른 장치 상태에서 이미 포트인 NIC에 ②를 하는 것은 재지 않았습니다.
+
+**부팅 순서 전제.** NetworkManager가 있는 호스트는 부팅 때 `NetworkManager-wait-online.service`가 **성공해야**
+합니다. enabled인 것만으로는 모자랍니다. 데몬 유닛은 `network-online.target` 뒤에 기동하고, 그 target을
+NetworkManager의 기동 완료에 묶는 것이 이 서비스입니다. 꺼져 있거나 기다리다 실패하면 데몬이 "기동 중"을 보고
+복원을 거부할 수 있고, 그 상태가 부팅마다 되풀이되면 무인 재부팅마다 아래 복구 절차가 필요합니다. 제품은 이
+유닛을 검사하지 않습니다 — 운영자가 확인합니다.
+
+```bash
+systemctl is-enabled NetworkManager-wait-online.service     # enabled 여야 한다
+systemctl is-active NetworkManager-wait-online.service      # 부팅 뒤 active 여야 한다 (failed 면 기다리다 실패했다)
+sudo journalctl -u purecvisorsd -b | grep 'physical bridge reconcile'
+```
+
+저널에서 볼 줄은 둘입니다.
+
+- 실패 — 복원하지 못한 브리지가 있다: `[init] physical bridge reconcile fail-closed: … <브리지>: dedicated uplink '<NIC>' refused: <사유>; …`
+- 경고 — 포트는 붙어 있고 제품은 손대지 않았다: `[init] physical bridge reconcile warning (ports left attached): <브리지>: dedicated uplink '<NIC>' refused: <사유>; …`
+
+경고 줄의 `refused`는 "지금 복원해야 했다면 거부했을 사유"입니다. 포트는 그대로 붙어 있습니다.
+
+**업그레이드 전 확인.** 이 변경 전의 빌드에는 NetworkManager 검사가 없었습니다. 어느 빌드가 만들었든,
+NetworkManager가 NIC를 관리하는 기존 전용 브리지는 업그레이드 뒤 첫 재부팅에서 복원이 거부되고 그 브리지의
+게스트는 망을 잃습니다. 연결 프로필의 autoconnect만 꺼 둔 NIC도 해당합니다. 올리기 전에 셋을 봅니다.
+
+1. 전용 브리지와 그 NIC를 나열합니다. 상태 파일마다 `uplink_mode`와 `physical_if`(NIC)가 있습니다. `uplink_mode`가
+   `shared`가 아닌 파일이 전용 브리지입니다 — 값이 `dedicated`이거나, 옛 형식이라 그 키가 없습니다. 아래 1번 명령이
+   아무것도 내지 않거나 상태 디렉터리가 없다고 하면 physical 브리지가 없는 호스트입니다.
+   `sudo pcvctl --format=json network list`의 `uplink_mode`로도 볼 수 있습니다.
+2. NIC마다 지금 상태가 `unmanaged`인지만이 아니라 **영속 설정**에 들어 있는지 봅니다. 실행 중에만 건
+   unmanaged(`nmcli device set … managed no`만 한 것)는 지금은 통과하지만 재부팅 뒤 거부됩니다.
+3. `NetworkManager-wait-online.service`가 enabled이고 이번 부팅에서 성공했는지(`is-active`가 `active`) 봅니다.
+
+```bash
+# 1: 전용 브리지와 NIC (상태 디렉터리는 root 만 읽는다)
+sudo find /var/lib/purecvisor/networks -name '*.json' -exec grep -HoE '"(uplink_mode|physical_if)":"[^"]*"' {} +
+nmcli -t -f DEVICE,STATE device                              # 2: 지금 상태
+NetworkManager --print-config | grep unmanaged-devices       # 2: 영속 설정에 interface-name:<NIC>
+systemctl is-enabled NetworkManager-wait-online.service      # 3: enabled
+systemctl is-active NetworkManager-wait-online.service       # 3: active (이번 부팅에서 성공)
+```
+
+**업그레이드 뒤.** 새 `.deb`를 설치해도 패키지는 데몬을 다시 시작하지 않습니다 — 옛 데몬이 계속 돕니다. 설치한
+뒤 데몬을 다시 시작하고, **다음 재부팅 전에** 저널을 봅니다. 포트가 붙어 있는 영향받는 브리지마다 위 경고 줄이
+하나씩 남습니다. 그 줄이 있으면 운영자 절차를 합니다 — 줄의 상태가 `connecting`이면 위 "이미 브리지 포트이고
+`connecting`인 NIC"의 방법(파일을 둔 채 재부팅)을 따릅니다. **그 밖의 상태에서 이미 브리지 포트로 쓰는 NIC에 ②를 할 때
+게스트 통신이 끊기는지는 재지 않았습니다 — 점검 시간에 합니다.** 데몬을 다시 시작하지 않고 재부팅하면 경고를 보지 못한 채
+복원이 거부됩니다.
+
+```bash
+sudo systemctl restart purecvisorsd
+sudo journalctl -u purecvisorsd -b | grep 'physical bridge reconcile'
+```
+
+**기동 때 복원이 거부된 뒤.** 복원은 기동 때 한 번만 돕니다. 다시 시도하는 장치는 없습니다.
+
+1. 원인을 고칩니다(운영자 절차, 또는 부팅 순서 전제).
+2. 데몬을 다시 시작합니다 — `sudo systemctl restart purecvisorsd`. 브리지가 복원됩니다.
+3. **게스트를 직접 시작합니다** — `pcvctl vm start <이름>`. 같은 부팅에서 데몬을 다시 시작해도 "호스트 재부팅 뒤
+   자동 시작"은 다시 돌지 않으므로, 그 브리지에 붙은 autostart VM은 꺼진 채로 남습니다.
+
+복원이 거부돼 만들어지지 않은 브리지는 `network list`에 나오지 않습니다(커널에 장치가 없습니다). 저널의 실패 줄과
+`/var/lib/purecvisor/networks/<bridge>.json`으로 봅니다. 그 브리지를 포기하려면 이름을 주어
+`pcvctl network delete <bridge>`를 합니다. 상태 파일이 남아 있는 동안에는 같은 이름으로 다시 만들 수 없습니다.
+
+**삭제가 거부될 때.** NIC가 다른 장치(NetworkManager가 만든 브리지나 본드 등)에 속해 있으면 삭제가
+`interface '<NIC>' moved to unexpected master '<장치>'; refusing to detach`로 거부됩니다. 그 장치에서 NIC를 놓은 뒤
+다시 삭제합니다. NIC가 어느 장치에도 속하지 않으면(복원이 거부된 브리지) 삭제는 그 NIC를 건드리지 않습니다 —
+떼지도 않고 up/down도 바꾸지 않습니다.
+
+**알려진 한계.**
+
+- `NetworkManager-wait-online.service`가 enabled여도 성공이 보장되지는 않습니다. 제한 시간 안에 NetworkManager
+  기동이 끝나지 않으면 그 서비스는 실패하고, 부팅은 이어져 데몬이 "기동 중"을 보고 전용 브리지 복원을 거부할 수
+  있습니다. 실측에서는 DHCP 응답이 없는 NIC에 자동 DHCP 프로필이 걸린 부팅이 그랬습니다. 원인을 고친 뒤
+  위 복구 세 단계를 합니다.
+- 실행 중에만 건 unmanaged는 생성을 통과하고 다음 부팅에서 복원이 거부됩니다. 제품은 지금 상태만 읽고 영속
+  설정은 읽지 않습니다.
+- **NetworkManager를 쓰지 않는데 `/etc/NetworkManager`가 있는 호스트.** 옛 systemd는 모르는 유닛에 `not-found`를 내지
+  않아서, 이런 호스트에서는 전용 브리지의 생성과 복원이 거부됩니다. systemd 259는 `not-found`를 냅니다. systemd
+  249(Ubuntu 22.04)는 내지 않습니다(표준 출력이 비어 있습니다). 그 사이의 판은 확인하지 않았습니다. 그 디렉터리는
+  운영자가 남긴 것만이 아니라 다른 패키지가 만든 것일 수 있습니다. Ubuntu 22.04의 첫 저장소(release pocket)
+  `cloud-init` 22.1은 `/etc/NetworkManager/dispatcher.d/hook-network-manager`를 설치하고, 그 판에서 26.1로 올리면
+  파일만 지워지고 **빈 디렉터리가 남습니다.** 그래서 NetworkManager를 설치한 적 없는 22.04 서버도 해당할 수
+  있습니다. 처음부터 `cloud-init` 26.1이 들어 있던 jammy cloud 이미지에는 이 디렉터리가 없었습니다. 22.1과 26.1
+  사이의 판은 확인하지 않았습니다. 우회: `sudo systemctl mask NetworkManager.service`를 합니다. `mask`는
+  디렉터리가 다시 생겨도 유지되고, 249에서도 `mask` 뒤에는 `masked`·`inactive`가 나와 통과 조건 2에 듭니다.
+  디렉터리를 지워도 되지만, 그 경로를 싣는 패키지가 있으면(`dpkg -S /etc/NetworkManager`) 업그레이드 때 다시 생길
+  수 있습니다. 여기 적은 확인은 일회용 컨테이너의 패키지·명령 출력 표본이고, 22.04에서 제품을 돌려 본 것은
+  아닙니다.
 
 #### 네트워크 관리
 
@@ -3578,6 +3805,8 @@ echo '{"jsonrpc":"2.0","method":"network.list","params":{},"id":"1"}' \
 > 기존 설정·운영 계약을 따른다.
 
 > **멱등 삭제**: `network.delete`는 대상이 없어도 성공을 반환합니다 (재시도 안전).
+>
+> **제품이 만든 브리지만**: `network.delete`와 `network.mode_set`은 제품 기록(`/var/run/purecvisor/network/dnsmasq-<bridge>.meta` — `network.create`·기본 NAT 브리지 생성·물리 브리지 복원이 씀, 물리 브리지는 상태 파일)이 있는 브리지만 받습니다. 기록이 없는 브리지(호스트에서 직접 만든 것, `virbr0`·`lxcbr0` 등)는 삭제와 모드 변경이 거절되고 아무것도 바뀌지 않습니다. `force=true`는 VM 인터페이스 확인만 건너뛰며 이 판정과 무관합니다. 기록 없는 브리지를 없애려면 호스트에서 `ip link delete <bridge>`를 실행합니다. 기록은 데몬 재시작에는 남고, 재부팅하면 제품이 만든 브리지와 함께 사라집니다.
 
 > **게스트 MTU 계약**: bridge NIC XML(정의 XML·`vm.start` 라이브 attach·핫플러그, 3경로 모두)은
 > attach/정의 시점 브리지 실측 MTU(`/sys/class/net/<bridge>/mtu` 단일 소스)로 `<mtu size='N'/>`를
@@ -3677,7 +3906,7 @@ pcvctl network qos-get vnet0
 pcvctl network qos-remove vnet0
 ```
 
-> **호환 표면 영속화**: 물리 NIC·브리지의 `network.qos.*` 규칙은 `/var/lib/purecvisor/qos_rules.json`에 저장되어 데몬 재시작과 재부팅 뒤 자동 복원됩니다. `vnet` 뒤가 숫자인 이름(`vnet[0-9]+`)의 규칙은 재부팅 뒤 같은 이름이 다른 VM에 붙을 수 있어 **현재 세션에만** 적용하고 저장하지 않습니다(`vm_name`으로 호출해도 같으며 응답의 `persisted`가 `false`입니다). 파일 쓰기가 실패해도 `persisted`는 `false`입니다. 이전 버전이 저장한 해당 키는 다음 기동 때 WARN을 남기고 파일에서 지워집니다. VM 대역폭을 재시작 뒤에도 유지하려면 `qos.vm.set`을 쓰세요. 고급 QoS 계층(`qos.vm.*`·`qos.tenant.*`)이 관리하는 인터페이스에는 `network.qos.set`·`network.qos.remove`의 ingress(`all` 포함)가 거부되고 복원도 건너뜁니다. 새 workload SLA의 정본으로 사용하지 않습니다.
+> **호환 표면 영속화**: `network.qos.set`은 제품이 만든 브리지·물리 브리지·VPC 브리지와 실행 중 VM의 인터페이스만 받습니다(그 밖의 이름은 `-32002`). 브리지의 QoS 규칙은 `/var/lib/purecvisor/qos_rules.json`에 저장되어 데몬 재시작과 재부팅 뒤 자동 복원됩니다. 이전 버전이 저장한 물리 NIC·호스트 브리지 규칙은 계속 복원되며, `network.qos.remove`로 저장된 방향을 지울 수 있습니다(`network.qos.set`으로 바꿀 수는 없습니다). `pcvctl`·REST의 삭제는 egress만 지우며 ingress는 JSON-RPC의 `direction`으로 지정합니다. `vnet` 뒤가 숫자인 이름(`vnet[0-9]+`)의 규칙은 재부팅 뒤 같은 이름이 다른 VM에 붙을 수 있어 **현재 세션에만** 적용하고 저장하지 않습니다(`vm_name`으로 호출해도 같으며 응답의 `persisted`가 `false`입니다). 파일 쓰기가 실패해도 `persisted`는 `false`입니다. 이전 버전이 저장한 해당 키는 다음 기동 때 WARN을 남기고 파일에서 지워집니다. VM 대역폭을 재시작 뒤에도 유지하려면 `qos.vm.set`을 쓰세요. 고급 QoS 계층(`qos.vm.*`·`qos.tenant.*`)이 관리하는 인터페이스에는 `network.qos.set`·`network.qos.remove`의 ingress(`all` 포함)가 거부되고 복원도 건너뜁니다. 새 workload SLA의 정본으로 사용하지 않습니다.
 
 #### 고급 QoS — per-VM/tenant SLA (2.0)
 
@@ -3690,7 +3919,7 @@ pcvctl network qos-remove vnet0
 | `qos.vm.set` | ADMIN | `{vm, qos_min_mbps, qos_max_mbps, [qos_burst_kb]}` | per-VM 대역폭 SLA 설정 |
 | `qos.vm.get` | VIEWER | `{vm}` | per-VM SLA 조회 |
 | `qos.tenant.set` | ADMIN | `{tenant, min_mbps, max_mbps}` | per-tenant 대역폭 SLA 설정 |
-| `qos.tenant.get` | VIEWER | `{tenant}` | per-tenant SLA 조회 |
+| `qos.tenant.get` | VIEWER | `{tenant}` | per-tenant SLA 조회. 비ADMIN은 자기 테넌트만(그 밖은 `-32006`) |
 | `qos.stats` | ADMIN | `{[tenant], [vm]}` | QoS 강제 통계(테넌트·VM 필터 선택) |
 
 ```bash
@@ -4053,6 +4282,28 @@ sudo nft list table inet purecvisor
 
 > **영속화**: 보안 그룹은 SQLite에 저장되며, 데몬 재시작 시 nftables 규칙이 자동 복원됩니다. default-deny 정책이 기본 적용됩니다.
 
+#### 복원·재동기화가 실패할 때
+
+데몬은 시작할 때 SQLite의 보안 그룹을 nftables(`bridge pcv_sg`)에 다시 싣습니다. 그 뒤에는 주기 재동기화
+(`[security_group] resync_interval_sec`, 기본 300초)가 그룹이 하나라도 있으면 골격, 그룹별 규칙, VM 연결을 다시 싣습니다.
+보안 그룹 전용 resync 명령은 없습니다. 상태는 데몬 로그의 `SG` 항목으로 확인합니다.
+
+| 실패 | 필터 상태 | 복구 |
+|---|---|---|
+| 그룹 하나의 저장 규칙을 nft가 거부 | 그 그룹은 빈 체인만 만듭니다. 이 그룹이 붙은 VM은 기본 허용(ARP·DHCP·IPv6 이웃 탐색·기존 연결)과 함께 붙은 다른 정상 그룹의 허용 말고는 차단됩니다. 그 그룹에 egress 규칙이 있으면 발신도 같습니다. 재부팅이 아닌 데몬 재시작이라 커널에 이전 규칙이 남아 있으면 그 규칙을 유지합니다. 다른 VM은 영향이 없습니다 | 로그에 나온 그룹의 문제 규칙을 `security_group.rule.remove`로 지웁니다. nft 쪽 원인이면 고친 뒤 다음 재동기화를 기다립니다. VM 안으로 새로 접속할 수 없으면 VNC 콘솔을 씁니다 |
+| nft 실행 불가, 골격 적재 실패 | **차단하지 못합니다.** 재부팅 뒤라면 연결된 VM이 필터 없이 통신합니다. CRITICAL 보안 이벤트가 남습니다 | 원인을 고치면 다음 재동기화가 다시 싣습니다. 재동기화를 껐으면 데몬을 재시작합니다 |
+| 보안 그룹 DB를 열거나 끝까지 읽지 못함 | nftables를 바꾸지 않습니다. 데몬 재시작이면 커널에 있던 필터가 남고, **재부팅 직후라면 필터가 없습니다.** 그룹 생성과 규칙·연결 변경은 실패하고, 그 사이에 켜진 VM의 필터는 반영되지 않습니다. 목록은 비었거나 일부만 보일 수 있습니다 | DB 파일을 고친 뒤 데몬을 재시작합니다. 그 전에는 같은 이름의 그룹을 다시 만들지 않습니다 |
+
+보안 그룹 DB를 읽지 못한 동안에는 **OVN backend VPC의 ACL도 바꾸지 않습니다.** `CREATING`이 아닌 OVN VPC가 있으면 subnet·attachment
+추가와 삭제, egress 변경, 게시 해제, VPC 삭제가 **Linux VPC 것까지** 거절됩니다. 예외: `vpc.service.publish`와 첫 subnet 없는 Linux
+`vpc.create`는 이 검사를 지나지 않고, 지우는 대상이 `DEGRADED` OVN VPC 자신이면 자기 때문에 거절되지는 않습니다. reconcile은 OVN VPC를
+건너뛴 채 degraded로 보고합니다. 이때 호스트를 재부팅했다면 OVN VPC의 호스트 쪽 연결(egress)은 DB를 고치고 데몬을 재시작하기
+전까지 복구되지 않을 수 있고, 보안 그룹과 무관한 VM도 해당합니다.
+
+그룹 규칙 적재 실패와 DB 실패에는 별도 보안 이벤트가 없습니다. VM을 켜거나 재시작할 때의 필터 반영이 실패하면 기존 보안
+이벤트가 남지만, 부팅 복원에서 VM 연결 반영이 실패하면 로그만 남습니다.
+libvirt가 부팅 때 자동 시작한 VM은 데몬이 복원하기 전까지 필터가 없을 수 있습니다.
+
 ### 6.8 DPDK
 
 Web UI 화면은 `인프라 > DPDK`입니다.
@@ -4208,6 +4459,8 @@ pcvctl sriov detach web-prod 0000:03:10.0
 detach의 PCI 주소는 `pcvctl sriov list eno2`가 VF 0에 반환한 실제 값을 사용합니다.
 사용을 모두 마친 뒤에만 `pcvctl sriov disable eno2`로 VF 수를 0으로 되돌립니다.
 
+`sriov enable`(VF가 이미 있으면 0으로 만든 뒤 다시 만듭니다)과 `sriov disable`은 그 PF의 VF 하나라도 passthrough 드라이버(`vfio` 계열·`pci-stub`·`pciback`)에 bind돼 있거나 그것을 확인할 수 없으면 오류로 거절하고 VF 수를 바꾸지 않습니다. 실행 중인 VM에 붙은 VF가 여기에 듭니다. 먼저 VM에서 분리하십시오. 정지한 VM의 정의에만 있고 드라이버가 bind되지 않은 VF는 확인하지 않습니다. `sriov detach` 없이 VM을 끄거나 지워 VF가 `vfio` 드라이버에 남은 때문에 거절되면, 그 VF가 붙어 있지 않으면서 정의돼 있는 VM의 이름(끈 그 VM도 됩니다)으로 `sriov detach`를 다시 보내 드라이버를 복원합니다.
+
 `vm.create`의 `nic_type=sriov`는 `pci_addr`(`DDDD:BB:SS.F` 또는 `BB:SS.F`)가 필수이고, 없거나 형식이 틀리면 −32602로 거절합니다.
 브리지가 없으면(`network_bridge: "none"` 또는 빈 기본 브리지) −32602 `nic_type=sriov cannot be used without a network bridge (…)`로 거절하고, `network_mode: "tenant-overlay"`와 함께 쓰면 −32602 `nic_type=sriov cannot be combined with network_mode "tenant-overlay" (…)`로 거절합니다. 두 거절 모두 접수 전에 일어나므로 VM·디스크가 만들어지지 않습니다. 이 거절은 tenant-overlay 테넌트 판정(−32006)·QoS SLA(−32602)보다 먼저 오지만, 비ADMIN의 호스트 자원 참조 판정(10.2.1, −32006)보다는 뒤입니다. NIC 없는 VM이 목적이면 `nic_type`을 빼고 `network_bridge: "none"`을 씁니다.
 
@@ -4215,6 +4468,8 @@ detach의 PCI 주소는 `pcvctl sriov list eno2`가 VF 0에 반환한 실제 값
 > 확인한 뒤에만 첫 드라이버 변경을 시작합니다. `sriov detach`는 libvirt의 정확한
 > “이미 연결되지 않음” 응답만 멱등 성공으로 처리하며, VM 부재·권한·libvirt 장애는
 > 실패로 전파합니다.
+> 다만 실행 중인 다른 VM이 그 VF를 `<hostdev>`로
+> 쓰고 있으면 드라이버를 건드리지 않고, 그것을 확인할 수 없으면(건당 5초·전체 10초) 건드리지 않고 오류를 돌려줍니다.
 
 ### 6.10 네트워크 디버깅
 
@@ -4307,6 +4562,37 @@ attachment를 하나의 desired state로 관리합니다. 생성할 때 `linux` 
 OVN은 공유 OVS `br-int` 위의 LS/LR/DHCP/LSP/Port Group/ACL을 사용합니다. 두 backend 모두
 공통 nft 경계에서 `nat`와 `isolated` egress를 제공하고, 서로 다른 VPC와 VM에서 host 관리
 서비스로 향하는 트래픽을 기본 차단합니다.
+
+**Linux backend의 게스트 트래픽.** VPC 브리지에 붙은 VM에서 들어온 frame은, 그 subnet에 등록된 MAC·IP 쌍과 맞는 IPv4·ARP와 주소를 받기 위한 DHCP 요청을 허용하고 그 밖(예: IPv6, LLDP 같은 다른 ethertype, 등록된 쌍과 맞지 않는 IPv4·ARP)은 버립니다. DHCP 클라이언트 포트(UDP 68)로 보내는 것(DHCP 서버 응답)은 등록된 쌍이어도 버립니다. subnet의 DHCP는 attachment에 고정한 주소만 내주며 동적 범위를 열지 않습니다. DHCP를 다시 띄울 때(attachment 생성·삭제, reconcile)에는 임대 파일에서 지금의 고정 주소와 맞지 않는 임대를 지워, 해제한 attachment의 주소를 다시 쓸 수 있게 합니다. OVN backend에는 이 규칙이 적용되지 않습니다.
+
+#### VPC NIC의 포트 결속 (Linux backend)
+
+Linux backend의 VPC NIC에는 배포판 libvirt 필터 `clean-traffic`과 그 attachment의 IP를 선언합니다. libvirt가 그 NIC의 포트가 쓸 수 있는 MAC·IP를 attachment의 값으로 제한합니다. 위 브리지 규칙과 함께 적용됩니다. 제품은 필터 정의를 만들거나 고치지 않습니다. OVN backend에는 선언하지 않습니다.
+
+- **새 attachment:** `clean-traffic` 정의가 없으면 NIC를 붙이지 않고 실패합니다. 붙인 뒤에는 정의를 다시 읽어 선언을 확인합니다.
+- **기존 attachment:** 데몬 기동과 `vpc.reconcile`이 선언이 없는 persistent 정의에 더합니다. 필터 정의가 없거나, 다른 필터·다른 IP가 선언돼 있으면 **덮어쓰지 않고** 그 attachment를 `QUARANTINED`, VPC를 `DEGRADED`로 둡니다. 격리되면 그 VM의 VPC 통신은 **reconcile 순간에 끊깁니다.**
+- **적용 시점:** 선언은 persistent 정의만 바꿉니다. 실행 중인 VM에는 **VM을 완전히 종료한 뒤 다시 시작해야** 적용됩니다. 게스트 안에서의 재부팅이나 저장 상태 복원으로 적용되는지는 확인하지 않았으므로 그것에 기대지 않습니다. reconcile은 이런 VM마다 데몬 로그에 `[vpc-nic]` 경고를 남기고 끝에 대수를 적습니다. **같은 subnet의 모든 VM이 새 정의로 돌기 전에는 보호가 완성되지 않습니다.**
+
+**업그레이드 절차.**
+
+1. 올리기 전에 필터 정의가 있는지 봅니다: `sudo virsh nwfilter-list | grep -w clean-traffic`. 이 명령은 정의가 있는지만 보여 줍니다 — 필터가 실제로 걸리는지는 VM 시작이 판정합니다(걸리지 않으면 VM이 켜지지 않습니다). 정의가 없으면 배포판 패키지(`libvirt-daemon-config-nwfilter`)를 먼저 복구합니다. 정의가 없는 채 올리면 그 호스트의 Linux VPC attachment가 모두 격리됩니다.
+2. 올리고 데몬을 다시 시작합니다. `vpc.status`의 `boot_reconcile_skipped`가 참이면 기동 reconcile을 건너뛴 것이므로 `vpc.reconcile`을 실행합니다.
+3. VPC에 연결된 VM을 완전히 종료하고 다시 시작합니다. 호스트 재부팅은 `libvirt-guests`가 게스트를 **종료**하는 설정일 때만 여기에 해당합니다(`ON_SHUTDOWN=suspend`면 해당하지 않습니다).
+4. 확인(읽기): `sudo virsh dumpxml <VM>`의 VPC NIC에 `<filterref filter='clean-traffic'>`와 attachment IP가 있어야 합니다.
+
+**격리에서 돌아오기.** 순서는 "원인 제거 → `vpc.reconcile` → VM 완전 종료·시작"입니다.
+
+- 필터 정의가 없었던 경우: 배포판 필터를 복구하고 `vpc.reconcile`을 실행한 뒤, 선언이 live에 없는 실행 VM을 완전히 종료하고 시작합니다.
+- 다른 선언 때문인 경우: 그 NIC의 `<filterref>`를 지우고(`virsh edit`) `vpc.reconcile`을 실행한 **다음에** VM을 완전히 종료하고 시작합니다. 지운 직후에 먼저 다시 시작하면 선언 없이 뜨므로 한 번 더 껐다 켜야 합니다. 또는 정지한 VM에서 attachment를 지우고 다시 만듭니다.
+
+**libvirt 스냅샷 되돌리기.** 되돌리면 VM 정의가 스냅샷 시점의 것이 됩니다. 제품은 되돌리기에 성공하면 선언을 다시 확인합니다.
+
+- **적용하지 못한 경우.** 요청은 실패로 끝나고 제품은 재기동을 요청하지 않습니다. 응답 문구는 `Snapshot was reverted, but …`로 시작합니다. **감사에는 `fail`로 남고 오류 코드도 되돌리기 실패와 같지만, 디스크와 VM 정의는 이미 되돌려졌습니다.** NIC에 적용하다 실패했으면 데몬 로그에 `[vpc-nic]` 줄이 남습니다(VM UUID나 attachment 목록을 읽지 못한 실패에는 응답 문구만 있습니다). 다음 행동: VM의 전원 상태를 확인하고(실행 중에 찍은 스냅샷이면 선언 없이 켜져 있을 수 있으니 종료합니다) → 원인을 고치고 → `vpc.reconcile` → VM을 시작합니다.
+- **실행 중에 찍은 스냅샷**은 되돌리기만으로 VM이 켜집니다. 선언이 없던 시점의 것이면 완전히 종료하고 다시 시작해야 적용됩니다(경고 로그).
+- **attach 전에 찍은 스냅샷**으로 되돌리면 정의에 그 VPC NIC가 없습니다. 되돌리기는 성공하고 경고만 남으며, 원래 켜져 있던 VM은 NIC 없이 다시 켜질 수 있습니다. 순서: VM 종료 → `vpc.reconcile`(NIC와 선언을 다시 붙입니다) → VM 시작. VM이 실행 중인 채 `vpc.reconcile`을 하면 정의에만 붙고 그 attachment는 격리됩니다.
+- 되돌린 정의에 attachment에 없는 NIC가 VPC 브리지를 가리킨다는 경고가 남으면 그 NIC를 제거합니다.
+
+**옛 판으로 내리기.** 선언은 VM 정의에 남고 libvirt가 계속 적용합니다. 옛 판이 그 뒤에 만드는 attachment에는 선언이 없습니다. 선언까지 걷으려면 VM 정의에서 `<filterref>`를 지우고 VM을 다시 시작합니다. 패키지를 제거해도 VM 정의의 선언은 남습니다.
 
 외부 inbound에는 Floating IP pool이나 범용 port forwarding 대신 제한형 Service
 Publish를 사용합니다. 운영자는 host의 `listen_address:listen_port`를 `ACTIVE`
@@ -5358,7 +5644,7 @@ PureCVisor는 엔터프라이즈급 다계층 보안 아키텍처를 구현한�
 | 알고리즘 | HS256 (HMAC-SHA256) |
 | Access Token 만료 | 15분 |
 | Refresh Token 만료 | 7일 |
-| IP 바인딩 | Access Token에 클라이언트 IP 포함, 불일치 시 거부 |
+| IP 바인딩 | 일반 access 토큰에는 IP claim이 없어 REST·WebSocket·VNC 어디서도 접속 IP를 토큰과 대조하지 않는다. IP claim을 담는 것은 TOTP 2단계 대기 토큰(3분)뿐이고, 그 토큰을 쓰는 TOTP 확인·등록 요청에서 IP가 다르면 거부한다 |
 | 비밀 키 | `PCV_SECRET_AUTH_JWT_SECRET` / `[auth] jwt_secret` 우선, 없으면 배포 helper가 영속화한 `[daemon] jwt_secret` 호환 fallback |
 
 ```bash
@@ -5393,7 +5679,7 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 로그아웃 두 경로는 Bearer `pcv_` API 키·`X-API-Key`를 세션 판정에 쓰지 않는다(키 단독 401).
 
 `POST /api/v1/auth/logout/all`은 그 사용자의 refresh 세션을 전부 폐기한다(유효 Bearer 또는 활성 refresh로 신원 확인,
-`scope:"all"`). 다른 곳에 이미 발급된 access는 만료(최대 15분)까지 유효하다. Web UI 상단의 '모든 기기' 버튼이 이 경로를
+`scope:"all"`). 다른 곳에 이미 발급된 access는 만료(최대 15분)까지 유효하다. Web UI 상단의 '모든 기기' 버튼(폭 600px 이하의 모바일 화면에서는 홈 탭 맨 아래 '계정' 줄의 '로그아웃'·'모든 기기')이 이 경로를
 부른다. refresh는 탭의 sessionStorage에 있으므로 '로그아웃'은 이 탭의 로그인만 끝낸다.
 
 ```bash
@@ -5627,6 +5913,14 @@ Single Edge는 관리자 계정을 두 층으로 운영합니다.
 
 > **사용자 삭제와 인증 수단**: 사용자를 삭제하면 그 사용자의 access 토큰·refresh 세션·대기 중 로그인(pending)·WebSocket·VNC 연결이 즉시 무효가 되고, 열려 있던 WebSocket·VNC 연결은 닫힙니다. 지운 이름은 묘비에 남아 다시 만들 수 없고, ADMIN의 명시 재사용으로만 되살아나며 그때 옛 소유 기록을 잇습니다(위 "주체 이름 규칙과 지운 이름"). 되살린 계정도 사용자마다 신원 세대 값이 따로 있어 옛 토큰·refresh 세션·TOTP 등록을 물려받지 않습니다. 인증된 요청은 매번 주체가 DB에 있는지와 신원 세대가 맞는지 확인하며, 조회 자체가 실패하면 허용하지 않고 503으로 답합니다(예전의 "없는 사용자는 VIEWER" 폴백은 없습니다). API 키는 사용자 역할이 아니라 **키에 저장된 역할**로 판정하고, 업그레이드 때 저장 역할이 사용자 역할보다 높은 키는 한 번 낮춥니다(올리지는 않으며, 낮춘 키 수는 기동 로그에 남습니다). 부트스트랩 비상 토큰 발급은 중지되었습니다: 관리자 계정이 없으면 root가 UDS로 `pcvctl auth create <새 이름> <비밀번호> admin`을 만들거나, 지운 관리자 이름을 `pcvctl auth create <이름> <비밀번호> admin --reuse-deleted-name`으로 되살립니다. 지운 부트스트랩 관리자는 재기동해도 되살아나지 않으며, 설정에 그 이름·`admin_password`가 남아 있으면 기동마다 부트스트랩 실패 감사 1행과 WARN 1줄이 남습니다(`admin_password`를 비우거나 `[daemon] admin_user`를 바꾸면 멈춥니다). 이 변경을 반영한 뒤에는 모든 사용자가 **한 번 다시 로그인**해야 합니다(옛 refresh 세션은 이관 때 폐기됨). 사용자를 삭제해도 그 사용자가 소유한 VM의 소유자 표지는 바뀌지 않으므로, 지우기 전에 VM을 넘깁니다(위 "VM 소유자 이관"의 "계정을 지우기 전에 VM을 넘긴다").
 
+**열린 VNC 콘솔과 접속 한도**: 웹 콘솔(`/api/v1/ws/vnc`)은 접속한 뒤 첫 프레임으로 인증합니다. 인증에는 OPERATOR 이상이 필요하고, OPERATOR는 자기 VM만 엽니다.
+
+- **열려 있던 콘솔이 닫히는 경우:** 사용자 삭제, VM 소유자 변경(ADMIN이 연 콘솔은 유지), 역할 낮추기(`auth.role.set` — 새 역할이 그 콘솔을 연 때의 역할보다 낮으면 닫습니다. ADMIN→OPERATOR는 자기 VM의 콘솔도 닫히며 다시 열면 됩니다), 세션 폐기(`auth.session.revoke`는 그 `jti`의 access 토큰으로 연 콘솔, `auth.user.sessions.revoke`는 그 사용자의 콘솔 전부), 로그아웃(`/auth/logout`은 요청에 실린 access 토큰으로 연 콘솔, `/auth/logout/all`은 그 사용자의 콘솔 전부), 비밀번호 변경(그 사용자의 콘솔 전부). 이 가운데 이벤트 WebSocket까지 닫는 것은 사용자 삭제뿐입니다. 인증이 진행 중일 때 일어난 역할 낮추기·토큰 폐기에도 콘솔은 열리지 않습니다.
+- **닫히지 않는 경우:** access 토큰의 만료는 열린 콘솔을 닫지 않습니다. `/auth/logout`은 토큰 하나만 알기 때문에, 토큰을 갱신하기 전의 토큰으로 연 콘솔은 남습니다(Web UI는 access 토큰이 만료되면 갱신합니다). 만료된 access 토큰이나 refresh 토큰만 보낸 로그아웃은 콘솔을 닫지 않습니다. 모두 끊으려면 `/auth/logout/all`을 씁니다. `auth.user.sessions.revoke`·`/auth/logout/all`·비밀번호 변경은 그 사용자의 다른 access 토큰을 폐기하지 않으므로, 아직 남은 access 토큰(최대 15분)으로는 콘솔을 다시 열 수 있습니다. 계정을 바로 막으려면 역할을 VIEWER로 낮추거나 계정을 삭제합니다. Web UI 로그아웃은 15분보다 오래된 팝업 콘솔을 닫지 않는다(모든 기기 로그아웃은 닫는다).
+- **동시 접속:** 콘솔은 데몬 전체에서 8개까지입니다(넘으면 close 1008 `VNC session limit`). 아직 인증하지 않은 연결은 접속 주소마다 2개까지이며, 넘으면 1008 `VNC unauthenticated connection limit`으로 거절하고 데몬 로그에 그 주소를 경고로 남깁니다. 접속 주소는 이벤트 WebSocket과 같은 규칙으로 정합니다. reverse proxy를 `[server] trusted_proxies`로 설정하지 않으면 모든 사용자가 주소 하나로 보여 이 2개를 함께 씁니다.
+
+per-user 쿼터: 사용자별 VM 수, CPU 코어, 메모리 상한 설정 가능.
+
 ```bash
 # 전용 admin 포함 사용자 관리
 pcvctl auth list
@@ -5662,7 +5956,7 @@ ADMIN이 아닌 계정(OPERATOR·VIEWER)은 요청에 넣는 **호스트 자원 
 | `storage` | `vm.create` `image_dir`·`storage_pool`, `vm.import.ova` `pool` | 등록한 디렉터리·ZFS 데이터셋 아래다(디렉터리는 등록할 때 있어야 한다) |
 | `pci` | `vm.create` `pci_addr` | 정규 표기(`0000:3b:00.1`)가 같다 |
 | `usb` | `vm.usb.attach` `vendor_id`/`product_id` | `vvvv:pppp`가 같다 |
-| `bridge` | `vm.create` `network_bridge`, `device.nic.attach` 브리지, `container.create` `network_bridge` | 이름이 같다 |
+| `bridge` | `vm.create` `network_bridge`, `vm.start` `bridge_name`, `device.nic.attach` 브리지, `container.create` `network_bridge` | 이름이 같다 |
 
 - 계정의 테넌트는 `auth.user.create`의 `tenant`다. 테넌트가 비어 있는 계정은 `pcvctl auth tenant <user> <tenant>`로 한 번 정한다(이미 있으면 바꿀 수 없다). 테넌트 이름은 `[A-Za-z0-9][A-Za-z0-9._-]{0,62}`다.
 - 테넌트 없는 OPERATOR는 위 참조를 전혀 쓸 수 없다. 비ADMIN의 `vm.create` `tenant`(tenant-overlay)는 자기 테넌트 이름일 때만 통과한다.
@@ -5775,7 +6069,7 @@ CLI는 `pcvctl security ...` 명령군을 제공한다.
 
 | 구분 | 역할 | v1 동작 |
 |------|------|---------|
-| HIDS | 호스트 파일 무결성과 런타임 보안 이벤트 탐지 | admin이 명시한 파일 baseline을 저장하고 변경 상태를 `trusted`, `stale`, `unknown`으로 노출한다. |
+| HIDS | 호스트 파일 baseline 보관과 런타임 보안 이벤트 탐지 | admin이 명시한 파일의 baseline(SHA-256·크기·권한·수정 시각)을 저장하고, baseline이 등록돼 있는지를 `trusted`(1개 이상 등록)·`unknown`(없음·읽지 못함)으로 보인다. 이 상태는 파일이 바뀌었는지를 뜻하지 않는다. 저장한 baseline과 현재 파일을 대조하는 스캔은 이 버전의 운영 경로에 연결돼 있지 않아, 등록한 파일이 바뀌어도 사건이 생기지 않고 상태는 `trusted`로 남는다. `stale`은 예약값이며 나오지 않는다. 런타임 탐지(LSM 실행·파일 열기 사건)는 baseline과 따로 동작한다. |
 | HIPS | 탐지 이벤트에 대한 대응 후보 생성 | `pending` action을 만들고, 운영자가 승인한 경우에만 실행한다. |
 | 감사 상관 | 보안 이벤트와 감사 로그 연결 | WARN/CRIT 새 이벤트는 `security.event` audit을 남기며 audit `target`은 사건 행 id(`event_id`)다. 같은 키로 합쳐지는 반복은 매번 감사하지 않고 `occurrence_count`만 올리며, 키마다 시간당 한 번 `security.event.repeat`(target `<event_id>#n=<반복 수>`)로 요약한다. |
 | 감사 증가 상한 | 반복·폭주 이벤트가 감사 DB와 사건 DB를 채우지 못하게 함 | 출처별 시간당 감사 예산 600건을 새 사건과 반복 요약이 함께 쓴다(WARN 몫 500, CRIT 몫 보장). 넘은 새 사건은 감사하지 않고 창이 끝나면 `security.event.flood`(target `<source>#n=<건수>,since=<창 시작>`) 1행으로 요약한다. 접을 수 있는 열린 사건(CRIT·대기 액션 제외)이 5,000건을 넘으면 `last_seen`이 가장 오래된 500행을 `suppressed`로 접고(`closed_reason=overflow`, 감사 `security.event.overflow`), 14일 넘게 갱신 없는 열린 사건도 `suppressed`로 접는다(`closed_reason=expired`, 감사 `security.event.expire`). CRIT·대기 액션 사건은 접지 않으며, 그 수가 상한을 넘으면 `security.config.get`의 `protected_open_over_cap`·`protected_open_count`로 경고한다. |
@@ -5783,7 +6077,7 @@ CLI는 `pcvctl security ...` 명령군을 제공한다.
 | 운영자 종결 | 확인이 끝난 열린 사건을 운영자가 한 건씩 닫음 | `security.event.close`(ADMIN)가 열린 사건을 `resolved`로 바꾸고 사유를 사건 행에 남긴다. `closed_reason`은 `operator`다. 종결 보관은 최근에 닫힌 행을 남긴다. 자세한 규칙은 아래 "운영자 단건 종결"에 있다. |
 | 운영 인터페이스 | Web UI, CLI, UDS | 같은 `security.*` RPC를 사용하므로 이벤트와 pending action 상태가 일관된다. |
 
-HIDS baseline은 처음에는 `unknown`이다. 운영자가 신뢰할 수 있는 시점에 핵심 파일을 지정해 refresh해야 `trusted`가 된다.
+HIDS baseline은 처음에는 `unknown`이다. 운영자가 신뢰할 수 있는 시점에 핵심 파일을 지정해 refresh해야 `trusted`가 된다. `trusted`는 baseline이 등록됐다는 뜻일 뿐이고, 등록 뒤 파일이 바뀌었는지는 알려 주지 않는다.
 HIPS는 자동 차단 제품처럼 동작하지 않는다. v1에서 승인 후 실제 실행 가능한 대응은 `block_ip`와 `revoke_api_key`뿐이고,
 `lock_user`, `restart_service`, `quarantine_process`, `restore_config` 계열은 `manual_runbook`으로만 남긴다.
 
@@ -5942,7 +6236,7 @@ bash tests/integration/test_security_cli_surface.sh
 
 #### 운영 주의
 
-- baseline이 `unknown`인 상태에서 guard만 켜면 파일 무결성 판단 기준이 없다. 신규 설치, 설정 변경, RBAC DB 교체 후에는 baseline을 먼저 갱신한다.
+- baseline refresh는 그 시점의 파일 상태를 기록할 뿐이다. 기록한 baseline과 현재 파일을 대조하는 스캔이 운영 경로에 없으므로, 파일이 바뀌었는지를 baseline 상태(`trusted`)로 판단하지 않는다. 신규 설치, 설정 변경, RBAC DB 교체 후에는 baseline을 다시 갱신해 기록을 맞춰 둔다.
 - HIPS action은 `pending` 상태에서만 승인한다. 이미 닫힌 이벤트를 다시 실행 대상으로 쓰지 않는다.
 - `security.event.close`는 대기 액션이 있는 사건을 닫지 않는다. 먼저 승인하거나 거부한다.
 - `manual_runbook` 이벤트는 자동 실행하지 않는다. 운영자가 이벤트 evidence를 보고 별도 절차로 처리한 뒤 dismiss한다.
@@ -5961,7 +6255,7 @@ bash tests/integration/test_security_cli_surface.sh
 | CORS | 화이트리스트 기반 |
 | WebSocket 인증 | JWT 검증 |
 | 플러그인 검증 | 심링크 탐지 차단 |
-| Webhook SSRF 차단 | 내부 IP 대역 필터링 |
+| Webhook SSRF 차단 | 전송 전에 대상 주소를 풀어 링크로컬(169.254.0.0/16·fe80::/10, 클라우드 메타데이터)만 차단하고 리다이렉트를 따라가지 않는다. 루프백·사설망 주소는 막지 않는다 |
 | 시크릿 관리 | `PCV_SECRET_*` 환경변수 / `ENC:base64` daemon.conf 암호화 |
 
 ### 10.9 노드 펜싱(공개판 범위 밖)
@@ -6026,6 +6320,8 @@ Suricata가 `/var/log/suricata/eve.json`에 남기는 alert 라인(`event_type==
 | `suricata.status` | Suricata 엔진/유닛 상태 |
 | `suricata.rules.update` | 룰 시그니처 갱신(원자 교체·롤백) |
 | `suricata.policy.get` / `suricata.policy.set` | 탐지 정책 조회/설정 |
+
+> **자동 격리(`auto_isolate`) 주의**: `suricata.policy.set`의 `auto_isolate`는 기본이 `dry_run`입니다(격리할 주소를 기록만 합니다). `enforce`로 바꾸면 CRIT 사건의 출발지 IPv4 주소를 호스트 유입 차단 명단(nft `inet purecvisor`의 `pcv_blocked` 집합)에 넣습니다. 이 차단에는 만료가 없으므로 `enforce`는 영향을 확인한 환경에서만 켭니다. 잘못 차단된 주소는 호스트에서 `nft delete element inet purecvisor pcv_blocked { <주소> }`로 풉니다.
 
 #### IPS (인라인)
 
@@ -6107,6 +6403,66 @@ curl -s -H "Authorization: Bearer $TOKEN" \
 
 > **헬스 감시**: `suricata.service`·`suricata-ips` 유닛은 데몬의 보안 헬스 tick이 같은 주기로 probe 하며, FAILED 감지 시 bounded `systemctl restart`(30초 상한) + 감사 로그로 자동 복구합니다.
 
+### 10.13 호스트에 남기는 변경과 한계
+
+PureCVisor는 전용 하이퍼바이저 호스트를 전제로 호스트 전역 상태 일부를 바꿉니다. 아래는 제품이 **스스로 되돌리지 않거나**, 제품 객체 밖까지 영향이 닿는 것입니다. 다른 용도를 겸하는 호스트에 설치하기 전에 확인하세요. 이 절은 2.2.x 소스 기준의 알려진 한계 목록입니다.
+
+#### 호스트 전역 값
+
+| 바꾸는 것 | 언제 | 해제할 때 |
+|---|---|---|
+| `net.ipv4.ip_forward=1` | 데몬이 네트워크와 방화벽을 맞출 때 | **다시 끄지 않습니다.** 네트워크 삭제, 데몬 정지, 패키지 제거 뒤에도 켜진 채입니다. |
+| 모든 CPU의 cpufreq governor `performance`, THP defrag `defer+madvise` | `purecvisor-host-tuning.service`(설치 때 enable, 다음 부팅부터) | stop은 이전 값이 아니라 **고정값** `powersave`와 `madvise`를 씁니다. |
+| `/proc`를 `hidepid=2,gid=pcvmon`으로 다시 마운트 — 호스트의 모든 사용자에게 적용 | `proc-hidepid.service`(설치 때 enable, 다음 부팅부터) | stop은 이전 마운트 옵션이 아니라 **고정 옵션**(`hidepid=0`)으로 다시 마운트합니다. |
+| OVS 전역 `external_ids`의 `ovn-remote`·`system-id`·`ovn-encap-type`·`ovn-encap-ip`, `ovn-controller` 재시작과 로그 수준 | OVN을 쓸 수 있는 호스트의 데몬 기동 | **이전 값으로 되돌리지 않고** 끄는 설정 키도 없습니다. |
+| open-iscsi node DB(`/etc/iscsi/nodes`)의 CHAP 설정 | CHAP를 설정해 iSCSI target을 쓸 때 | 쓴 값을 되돌리지 않습니다. |
+
+#### 제품 객체 밖까지 닿는 효과
+
+- **HIPS의 IP 차단**은 `inet purecvisor input` 체인(input 훅)에 걸립니다. 차단한 주소는 제품 서비스뿐 아니라 **호스트의 모든 서비스**(SSH 포함)에 닿지 못합니다.
+- **인라인 IPS(enforce)**의 큐 규칙은 `inet purecvisor ips` 체인(forward 훅)에 있고 인터페이스 조건이 없습니다. 제품의 VM뿐 아니라 **호스트가 전달하는 모든 트래픽**이 Suricata를 거칩니다.
+- **커널 모듈 적재**는 호스트 전체에 적용됩니다. 패키지는 `/etc/modules-load.d/purecvisor-lio.conf`와 `purecvisor-vfio.conf`를 설치하고, **configure할 때마다**(설치, 업그레이드, 재설치) `systemd-modules-load.service`를 다시 시작합니다. 적재 대상은 `target_core_mod`, `iscsi_target_mod`, `target_core_iblock`, `nf_conntrack_bridge`, `vfio_pci` 다섯입니다(두 파일은 conffile이라 편집하면 편집한 내용을 따릅니다).
+
+#### 재부팅과 일반 네트워크
+
+일반 네트워크(NAT·isolated·routed 브리지)의 기록은 메모리 파일시스템에만 있습니다. 호스트를 재부팅하면 데몬은 **기본 브리지만** 다시 만듭니다. 운영자가 만든 다른 일반 브리지는 다시 만들어야 합니다(Local VPC는 이 한계의 대상이 아닙니다).
+
+#### 로그 회전
+
+제품의 `/etc/logrotate.d/purecvisor`에는 `/var/log/purecvisor/*.log` 절 뒤에 `/var/log/ovn/ovn-controller.log` 절이 있습니다. 배포판의 `ovn-common`이 `/var/log/ovn/*.log`를 이미 다루는 호스트에서는 logrotate가 `duplicate log entry` 오류를 냅니다(logrotate 3.22.0의 모의 실행으로 확인). 이때 제품 파일의 **OVN 절은 적용되지 않고** 배포판 규칙이 그 로그를 회전합니다. 앞의 `/var/log/purecvisor` 절은 정상 적용됩니다. 이 오류가 있으면 logrotate 실행은 실패 상태로 끝날 수 있습니다.
+
+#### 제거 뒤 남는 호스트 객체와 손으로 지우는 명령
+
+`apt remove`는 `purecvisorsd`만 멈추고 disable합니다. `purge`가 더 지우는 설정은 `daemon.conf`, conffile, AppArmor 링크이고 데이터는 지우지 않습니다. 아래 명령은 **되돌릴 수 없는 것이 있으므로** 먼저 목록을 확인하고, 제품이 만든 것만 지우세요.
+
+**제거하기 전에** 먼저 제품이 관리하던 것의 목록을 파일로 남기세요. 제거 뒤의 확인 명령은 **호스트의 모든 객체**를 보여 주므로, 이 기록이 없으면 제품 것과 다른 용도의 것을 가리기 어렵습니다: `pcvctl vm list`, `pcvctl container list`, `pcvctl network list`, `/etc/purecvisor/daemon.conf`에 설정한 풀·이미지 경로.
+
+그리고 다음을 실행합니다(유닛 파일이 있을 때 해야 합니다):
+
+```bash
+sudo systemctl disable --now proc-hidepid.service purecvisor-host-tuning.service
+```
+
+`--now`는 위 표의 고정값을 적용합니다. 설치 전 값이 달랐다면 직접 다시 맞추세요. VM, 컨테이너, 네트워크, VPC, 스토리지 객체도 제품이 있을 때 `pcvctl`이나 Web UI로 지우는 것이 안전합니다.
+
+제거 뒤에 남는 것:
+
+| 남는 것 | 확인 | 지우기 |
+|---|---|---|
+| 위 두 유닛의 enable 링크(제거 전에 disable하지 않은 경우). 적용된 값은 재부팅까지 남음 | `ls -l /etc/systemd/system/*.wants/` | 두 유닛 이름의 끊어진 링크를 `sudo rm`, `sudo systemctl daemon-reload` |
+| `apt remove` 뒤의 conffile 여덟: `purecvisorsd.service`와 그 drop-in `95-coredump-hardening.conf`·`97-sandbox.conf`, `purecvisor-lxc@.service`, AppArmor 프로필, `/etc/modules-load.d/purecvisor-lio.conf`·`purecvisor-vfio.conf`, `/etc/logrotate.d/purecvisor`. 남아 있는 동안 **모듈 다섯이 부팅마다 다시 적재되고** 로그 회전 규칙도 계속 적용됩니다 | `dpkg -l purecvisor-single`의 `rc` 상태 | `sudo apt purge purecvisor-single`. 적재된 모듈은 conffile을 지운 뒤 재부팅하면 다시 적재되지 않습니다(다른 소비자가 있으면 그쪽이 올립니다). |
+| 시스템 그룹 `pcvmon` | `getent group pcvmon` | `sudo groupdel pcvmon` |
+| configure가 만든 `/usr/local/share/purecvisor/fallback/maintenance-status.json`(패키지 파일 목록 밖, purge 뒤에도 남음) | `ls -l /usr/local/share/purecvisor/fallback/` | `sudo rm /usr/local/share/purecvisor/fallback/maintenance-status.json` 뒤 빈 디렉터리 `sudo rmdir` |
+| 제품 상태·로그·설정(`/var/lib/purecvisor`, `/var/log/purecvisor`, `/etc/purecvisor`). DB·키·인증서가 들어 있음 | `sudo ls -la` 각 경로 | 백업이 필요 없는지 확인한 뒤 `sudo rm -r` |
+| VM 정의와 디스크, ZFS 데이터셋·zvol·스냅샷, LXC 컨테이너 | `virsh list --all`, `zfs list -t all`, `sudo lxc-ls -f` | 제거 전 기록에 있는 **제품 것만** 각 도구로 하나씩. 데이터가 지워집니다. |
+| VPC NIC를 쓰던 VM 정의의 필터 선언 `<filterref filter='clean-traffic'>` | `virsh dumpxml <vm>` 출력의 `filterref` | `virsh edit <vm>` |
+| nftables 표 `inet purecvisor`, `bridge pcv_sg`, `inet pcv_vpc`, `inet pcv_vpc_quarantine`, `bridge pcv_vpc_guard`(재부팅하면 사라짐) | `sudo nft list tables` | `sudo nft delete table <family> <name>`. VPC에 연결된 VM이 켜져 있으면 **격리가 사라지므로** 먼저 끕니다. |
+| UFW 규칙(영속). iptables에 직접 넣은 규칙은 재부팅하면 사라짐 | `sudo ufw status numbered` | 제품 브리지 이름이 든 규칙을 `sudo ufw delete <번호>`. 하나를 지우면 뒤 번호가 당겨지므로 **지울 때마다 목록을 다시 확인**합니다. |
+| 일반 브리지와 `dnsmasq` 프로세스, LIO target, bpffs `/sys/fs/bpf/purecvisor`, SR-IOV VF | `ip -d link show type bridge`, `pgrep -af dnsmasq` | 재부팅하면 사라집니다. |
+| OVS 브리지·포트, OVN NB의 행(영속) | `sudo ovs-vsctl show`, `sudo ovn-nbctl show` | 제품이 만든 것만 `ovs-vsctl del-br`·`del-port`, `ovn-nbctl ls-del`·`lr-del`. Local VPC가 만든 것에는 `external_ids`에 `purecvisor-owner=local-vpc`와 `purecvisor-vpc-id` 표지가 있습니다. 표지가 없는 객체는 제거 전 기록과 대조해 확인되지 않으면 지우지 않습니다. |
+| 위 표의 OVS 전역 키와 iSCSI node DB 기록 | `sudo ovs-vsctl get Open_vSwitch . external_ids`, `sudo iscsiadm -m node` | 설치 전에 값이 있었다면 그 값으로 다시 쓰고, 없었고 다른 소비자가 없을 때만 지웁니다. |
+| `ip_forward` | `sysctl net.ipv4.ip_forward` | 다른 서비스가 필요로 하지 않을 때 `sudo sysctl -w net.ipv4.ip_forward=0` |
+| 선택 설치 스크립트가 넣은 것(nginx snippet, OVS/OVN 패키지와 enable), Suricata 룰 파일 | 해당 스크립트의 문서 | 스크립트를 실행한 경우에만 확인합니다. |
 
 ---
 
@@ -6131,7 +6487,7 @@ WS가 끊겨도 journal이 남았다면 재시도/재시작 뒤 `jobs.get`으로
 같은 작업을 바로 재실행하지 말고 Job ID, 실제 리소스 상태와 audit를 대조합니다.
 
 결과 파일이 없거나 손상된 이전 실행은 `interrupted`, `outcome_known: false`로
-표시하며 자동 재실행하지 않습니다. 취소 요청도 worker의 실제 중단을 보장하지 않습니다.
+표시하며 자동 재실행하지 않습니다. 통합 Job의 취소 요청은 거절합니다(11.2).
 시작 복구 중 DB가 잠기면 최대 32회 재시도하며 정리가 완료되기 전에는 신규 접수를 거부합니다.
 DB/journal 양쪽 저장 실패나 효과 직후 기록 전 crash는 자동 복구 보장 밖입니다.
 이 구현은 일반 `pcv_jobs.db`의 schema version 2(`PRAGMA user_version=2`)를 쓰며 데몬 시작 때 자동 이관합니다.
@@ -6140,8 +6496,16 @@ DB/journal 양쪽 저장 실패나 효과 직후 기록 전 crash는 자동 복�
 
 ### 11.2 상태 확인과 기존 이력
 
-일반 작업은 `jobs.list`·`jobs.get`·`jobs.status`로 확인하고 해당 작업의 지원 범위에서
-`jobs.cancel`을 사용합니다. 완료 알림과 실제 리소스 상태·감사 로그를 함께 확인합니다.
+일반 작업은 `jobs.list`·`jobs.get`·`jobs.status`로 확인합니다. 완료 알림과 실제 리소스 상태·감사 로그를 함께 확인합니다.
+
+`jobs.cancel`(ADMIN, REST `POST /api/v1/jobs/<job-id>/cancel`)은 11.1의 통합 Job 큐 작업을 **취소하지 않고 거절합니다**
+(`-32000`, `Cannot cancel: job not found, already finished, or its worker cannot be stopped`). 실행 중인 작업을 멈추는
+수단이 없기 때문입니다. 작업은 계속 실행되고 결과가 그대로 기록됩니다. 이전 판은 성공을 돌려주며 Job 행만
+`cancelled`로 표시했고(작업은 끝까지 실행), 늦게 온 결과가 결과 journal에 격리 항목으로 남았습니다(11.3). 그때
+`cancelled`로 표시된 행은 그대로 남습니다.
+
+REST로 실행 중인(끝나지 않은) 통합 Job의 취소를 요청하면 **HTTP 500**(`-32000`)이 돌아옵니다 — 서버 고장이 아니라 위의 거절입니다. 끝나지 않는 Job은 데몬을 재시작할 때까지 `running`으로 남고 재시작 뒤 `interrupted`가 되며, 그동안 미완료 통합 Job 상한 128개 가운데 한 자리를 쥡니다.
+
 기존 AWS 작업 DB·감사 기록·VM·디스크·외부 자원은 삭제하지 않습니다.
 기능 제거로 이미 접수된 외부 작업이 취소되거나 자원이 정리되지는 않습니다.
 제거된 API/CLI는 미지원이며 Cloud 화면의 이전 북마크는 도움말로 이동합니다.
@@ -6150,12 +6514,78 @@ ADMIN이 아닌 계정은 자기가 접수한 Job과 같은 테넌트 사용자�
 
 종료된 Job 기록은 보존 기간이 지나면 하루 한 번 자동으로 정리됩니다. 완료·실패·취소로 결과가 확정된(`outcome_known`) Job만 대상이며, 진행 중·대기·결과 미확정 Job은 남깁니다. 기본 보존 기간은 30일이고 `[daemon]` 설정의 `job_retention_days`로 조정합니다 — 0 이하(0·음수)는 정리를 끄고(보존 기간을 잘못 0으로 두어 전량 삭제되는 것을 막는 안전값), 양수 N은 N일을 뜻합니다. 보존 기간을 넘긴 Job은 기록에서 지워지므로 `jobs.get`·`jobs.status`가 `not_found`를 돌려줍니다. 장기 보관이 필요하면 완료 WebSocket·감사 로그로 결과를 따로 남기거나 보존 기간을 늘립니다.
 
+### 11.3 알려진 한계: 결과 journal 항목 상한과 정리
+
+통합 Job 큐의 결과 journal 디렉터리는 **Job DB 경로 뒤에 `.journal`을 붙인 곳**입니다. 기본값은
+`/var/lib/purecvisor/pcv_jobs.db.journal`이며, `[jobs] db_path` 설정이나 `PCV_JOBS_DB_PATH` 환경 변수로 DB 경로를
+바꿨으면 그 경로에 `.journal`을 붙입니다. root 전용(0700)입니다.
+
+정상이면 비어 있거나 반영을 기다리는 `.json`만 있습니다. 반영할 수 없는 결과와 읽을 수 없는 파일은 `*.quarantine`으로
+이름이 바뀌어 남고 **자동으로 지워지지 않습니다.** 시간 만료, Job 보존 정리, 데몬 재시작으로도 없어지지 않습니다.
+다음 경우에 하나씩 쌓입니다.
+
+- 이전 판에서 실행 중인 통합 Job에 `jobs.cancel`한 뒤 작업이 끝난 경우(`identity_or_terminal_conflict`). 취소를 거절하는 판부터는 이 경로로 새로 쌓이지 않으며, 이미 쌓인 항목은 아래 절차로 옮깁니다.
+- 디스크 가득 참 같은 journal 쓰기 실패나 쓰는 중의 crash. `*.tmp`가 남고 다음 기동에서 격리됩니다(`partial_or_unknown`).
+- 파일이 손상됐거나 형식·이름이 맞지 않는 경우(`invalid_record`·`identity_filename`).
+
+**증상.** 새 통합 Job은 디렉터리의 항목 수(종류 무관)에 진행 중인 통합 Job 수를 더한 값이 256 미만일 때만
+접수됩니다(전체 크기 상한 16 MiB도 있습니다). 상한에 닿으면 `vm.create`, `vm.delete`, OVA 가져오기·내보내기,
+백업 복원·증분·복제, Local VPC 변경, DPDK 브리지 변경의 접수가 **모두** 거부되며, 데몬을 재시작해도 풀리지
+않습니다. 오류 문구는 작업마다 다릅니다 — `Job persistence unavailable — … rejected`(VM·OVA),
+`Failed to create … job`(백업), `VPC Job을 만들 수 없습니다`, `DPDK bridge Job creation failed`. 항목이 256개를
+넘으면 기동 때 journal 전체를 쓰지 않아(`Journal unavailable — tracked admission disabled`) 남아 있던 결과도
+반영하지 않습니다.
+
+**로그만으로는 원인을 가릴 수 없습니다.** 접수 거부 경고 `Tracked admission rejected: recovery capacity unavailable`은
+이 상한뿐 아니라 기동 복구가 끝나지 않았을 때, 종료 중일 때, 동시에 진행 중인 통합 Job 수의 상한에도 똑같이 나옵니다.
+거꾸로 Job DB의 잠금·오류나 DB의 미완료 Job 128개 상한으로 거부될 때는 Job 모듈이 아무 로그도 남기지 않을 수
+있습니다. 아래처럼 항목 수를 직접 셉니다.
+
+```bash
+J=/var/lib/purecvisor/pcv_jobs.db.journal
+sudo find "$J" -mindepth 1 -maxdepth 1 | wc -l                          # 전체 항목
+sudo find "$J" -mindepth 1 -maxdepth 1 -name '*.quarantine' | wc -l     # 격리 항목
+sudo find "$J" -mindepth 1 -maxdepth 1 -name '*.json' | wc -l           # 반영을 기다리는 결과
+```
+
+**정리 절차.** 지우지 말고 journal **밖**의 보관 디렉터리로 옮긴 뒤 데몬을 다시 시작합니다.
+
+1. `pcvctl job list`에 `pending`·`running` Job이 없는지 확인합니다. 이전 판에서 `jobs.cancel`한 작업은 목록에서 `cancelled`로
+   보여도 아직 실행 중일 수 있으므로 audit와 실제 리소스로 끝났는지 확인합니다.
+2. 데몬을 멈추고 `*.quarantine`과 `*.tmp`만 옮긴 뒤 시작합니다.
+
+```bash
+J=/var/lib/purecvisor/pcv_jobs.db.journal
+B=/var/lib/purecvisor/pcv_jobs.journal-quarantine-$(date +%Y%m%d%H%M%S)
+sudo systemctl stop purecvisorsd
+sudo install -d -m 0700 "$B"
+sudo find "$J" -mindepth 1 -maxdepth 1 \( -name '*.quarantine' -o -name '*.tmp' \) -exec mv -n -t "$B" {} +
+sudo systemctl start purecvisorsd
+```
+
+3. 위 명령으로 항목 수를 다시 세고, `systemctl is-active purecvisorsd`와 데몬 로그를 확인합니다. 새 통합 Job은 실제로
+   필요한 작업으로 접수를 확인합니다.
+
+주의:
+
+- **`*.json`은 옮기거나 지우지 않습니다.** 아직 DB에 반영하지 못한 실제 결과입니다. 없애면 그 Job은 결과를 모르는
+  `interrupted`가 됩니다. `.json`이 많이 남아 있으면 DB 쪽 원인(잠금·디스크·손상)을 먼저 해결합니다.
+- Job DB의 행은 직접 고치거나 지우지 않습니다.
+- **journal 디렉터리 안에 보관 폴더를 만들지 않습니다.** 일반 파일이 아닌 항목이 하나라도 있으면 접수가 모두
+  거부됩니다. 데몬은 그 폴더의 이름도 `*.quarantine`으로 바꾸므로, 이미 만들었다면 같은 정리 명령으로 밖으로
+  옮깁니다(`-type f`를 덧붙이면 옮겨지지 않습니다).
+- 옮긴 파일에는 작업의 실제 결과가 들어 있을 수 있습니다. 취소를 요청한 Job의 Job 행은 `cancelled`로 남으므로 실제
+  결과는 이 파일과 audit 로그에서 확인합니다. 내용을 확인한 뒤 보관하거나 지웁니다.
+- 파일을 옮기고 다시 시작하면 `jobs.get`의 `recovery_reason`은 DB에 저장된 값만 보입니다. 격리 파일이 있는 동안
+  보존 정리에서 빠져 있던 Job 가운데 결과가 확정된(`outcome_known`) 행은 보존 기간이 지나면 정리될 수 있습니다.
+  `cancelled`처럼 결과가 확정되지 않은 행은 남습니다.
+
 
 ## 12. AI & 자가치유
 
 ### 12.1 4-프로바이더 합의
 
-PureCVisor AI Agent는 복수의 AI 프로바이더에 동시 질의하여 합의(consensus) 기반으로 의사결정한다.
+PureCVisor AI Agent는 복수의 AI 프로바이더에 동시 질의하여 합의(consensus) 결과를 낸다. 합의 결과는 이력·감사 로그·지표·Web UI에 남는 참고 정보이며, 자가치유 액션을 실행하거나 막는 데 쓰이지 않는다(12.3).
 
 | 프로바이더 | 용도 | 설정 |
 |-----------|------|------|
@@ -6191,9 +6621,9 @@ pcvctl agent history
 
 Web UI AI Agent 화면에서 공급자는 API 키가 있으면 켜지고, 키 칸을 비우고 저장하면 꺼집니다. 켜고 끄는 체크박스는 서버에 닿지 않아 없앴습니다. 호출 간격(300초)과 요청 시간 제한(10초)은 데몬 고정값이라 설정 탭에서 읽기만 합니다.
 
-#### per-policy dry-run
+#### dry-run 모드
 
-정책별로 dry-run 모드를 설정하여 실제 실행 없이 의사결정 결과만 확인.
+자가치유는 기본이 dry-run이다. 정책이 발동해도 기록만 남기고 실행하지 않는다. 실제 실행은 `daemon.conf`의 `[ai] mode=active`나 RPC `healing.set_mode`(ADMIN, 실행 중인 데몬에만 적용)로 켠다. 모드는 모든 정책에 함께 적용되며, 정책별로 따로 정하는 설정은 없다.
 
 ### 12.2 Z-Score 이상탐지
 
@@ -6220,12 +6650,19 @@ echo '{"jsonrpc":"2.0","method":"anomaly.reset_baseline","params":{},"id":"1"}' 
 ### 12.3 자가치유 5계층 안전 스택
 
 ```text
-Layer 5: 승인 큐 — 승인이 필요한 액션은 관리자 승인 대기
-Layer 4: Rate Limit — 5분 내 최대 3개 자동 액션 (alert_only 제외)
-Layer 3: 쿨다운 — VM은 정책·대상별, 호스트 알림은 정책별 최소 간격
-Layer 2: 합의 검증 — 4-프로바이더 가중 쿼럼 60%+
-Layer 1: 정책 매칭 — 사전 정의된 치유 정책
+Layer 5: Rate Limit — 5분 내 최대 3개 자동 액션(경보만 내는 정책은 세지 않음)
+Layer 4: 재시작 차단기 — 같은 VM의 자동 재시작이 연속 3회 실패하면 30분 동안 그 VM의 재시작을 건너뜀(기본값)
+Layer 3: 쿨다운 — 같은 정책·같은 대상의 재발동 최소 간격(정책별 고정값)
+Layer 2: 승인 큐 — 승인이 필요하다고 등록된 정책만 관리자 승인 대기(지금 내장 정책에는 없음, 12.4)
+Layer 1: Dry Run — 기본 모드. 기록만 하고 실행하지 않으며 `active` 모드에서만 실제 실행
 ```
+
+AI 합의는 이 스택에 들어 있지 않다. 여러 이상이 겹치면 AI Agent에 자문을 요청하지만 그 답은 기록될 뿐 액션 실행 여부를 정하지 않는다. 쿨다운은 고정이며 실패에 따라 늘어나지 않는다.
+
+내장 정책이 실제로 하는 일은 두 가지뿐이다:
+- 경보(`alert_only`) — 호스트 CPU·메모리 과부하, VM 메모리 압력, 온도, swap·디스크 I/O·네트워크 오류 급증, conntrack, VM 재시작 반복, 마이그레이션 반복 실패. 경보만 남기고 VM이나 호스트 설정을 바꾸지 않는다. vCPU hot-add, 메모리 balloon 조정, 스냅샷 정리 같은 자동 조치는 없다.
+- VM 비정상 종료(게스트 크래시, 또는 정지 사유가 crashed·failed — 정상 종료·삭제는 해당 없음) → VM 재시작(정식 `vm.start` 경로 — 잠금·수용 검사·핀닝을 지나며 이미 켜진 VM은 건너뜀)
+  재기동 접수가 거절되면(같은 VM에 다른 작업이 진행 중이거나 libvirt에 닿지 못할 때) 그 치유는 `skipped`로 끝나고 다시 시도하지 않습니다. VM이 꺼진 채 남을 수 있으므로 치유 이력·감사의 `skipped`를 확인하고 직접 시작합니다.
 
 **self-healing CPU 알림**은 호스트 CPU 이상 또는 예측 부하에 대한 `cpu-overload`
 정책의 `alert_only` 기록입니다. CPU를 강제로 제한하거나 VM을 재시작하는 지시가 아닙니다.
@@ -6251,7 +6688,7 @@ CPU와 메모리는 서로의 쿨다운을 소비하지 않습니다. 이 수정
 
 ### 12.4 승인 큐
 
-위험도가 높은 자가치유 액션은 자동 실행하지 않고 승인 큐에 등록한다. 승인 대기 칸은 8개이고 시간 만료는 없다. 칸이 차면 가장 오래된 미처리 건이 새 건에 밀려난다.
+승인이 필요하다고 등록된 정책의 액션은 자동 실행하지 않고 승인 큐에 등록한다. 지금 내장 정책 11개(경보 10개, VM 재시작 1개)는 모두 승인 없이 동작하도록 등록돼 있어 승인 큐에 들어오는 건이 없고, VM 재시작도 `active` 모드에서는 승인 없이 실행된다. 승인 대기 칸은 8개이고 시간 만료는 없다. 칸이 차면 가장 오래된 미처리 건이 새 건에 밀려난다.
 
 ```bash
 # 승인 대기 목록
@@ -6320,7 +6757,7 @@ libvirt 도메인과 맞춘 실제 이름(`vm_name`)과 UUID(`vm_uuid`)를 달�
 | bootstrap admin | `admin / configured password` |
 | 전용 admin | 설치 직후 RBAC `admin` 역할 사용자 추가 권장 |
 | 앱 셸 | 고정 사이드바 트리(236px) + topbar(브레드크럼·통합 검색·세션) + 글로벌 statusbar |
-| JS 모듈 | `app.js` + `app.bundle.js` + `modules/*.js` 32개 + `i18n.js` + `sw.js` |
+| JS 모듈 | `app.js` + `app.bundle.js` + `modules/*.js` 33개 + `i18n.js` + `sw.js` |
 | 프레임워크 | Vanilla JS (단일 번들 + 임베디드 UI) |
 
 ### 13.2 페이지 구조
@@ -6694,7 +7131,7 @@ access token 만료 후에는 `POST /api/v1/auth/refresh`에 `{"refresh_token":"
 | JWT 만료 | 900s (15min) + refresh 7d |
 | CORS | 화이트리스트 |
 | ETag | GET 응답 조건부 캐싱(304) |
-| JWT IP 바인딩 | 선택적 클라이언트 IP 검증 |
+| JWT IP 대조 | TOTP 2단계 대기 토큰만 발급 IP와 대조. 일반 access 토큰은 IP를 보지 않음 |
 | 테넌트 오버레이 암호화 | per-VM WireGuard netns (fail-closed) |
 | hidepid | `/proc hidepid=2` 하드닝(ADR-0028) |
 | Suricata | IDS/IPS 심층 패킷 검사 |
@@ -7057,7 +7494,7 @@ pcvctl vm create web-prod --vcpu 4 --memory_mb 8192 --disk_size_gb 50 \
 `network edit <name> --mode <mode> --cidr <cidr>`는 이전 자동화를 위한 deprecated
 호환 별칭이다. 새 호출과 문서는 `network mode`를 사용한다. 두 표면은 동일한
 `network.mode_set {name, mode, cidr}` 요청을 전송한다. 단, host uplink가 붙은 physical
-bridge는 live 모드 변경을 지원하지 않으며 안전한 삭제·재생성이 필요하다.
+bridge는 live 모드 변경을 지원하지 않으며 안전한 삭제·재생성이 필요하다. 제품 기록이 없는 브리지의 모드 변경도 거절한다(6.1절 참조).
 
 #### 스토리지 (10+)
 
@@ -7159,7 +7596,7 @@ SIGHUP 시 비파괴적 재로드: `[alert]` 임계값, `log_level`, `pool_max_c
 |----|--------|------|------|
 | `socket_path` | `/var/run/purecvisor/daemon.sock` | 경로 | UDS 소켓 경로 |
 | `libvirt_uri` | `qemu:///system` | URI | libvirt 접속 URI |
-| `db_path` | `/var/lib/purecvisor/vm_state.db` | 경로 | SQLite 상태 DB |
+| `db_path` | `/var/lib/purecvisor/vm_state.db` | 경로 | SQLite 상태 DB. `[daemon]` 섹션(또는 환경변수 `PURECVISOR_DB_PATH`)에서만 읽는다 |
 | `log_level` | `info` | debug/info/warn/error | 로그 레벨 |
 | `pool_max_conn` | 8 | 1-64 | libvirt 커넥션 풀 |
 | `drain_timeout` | 30 | >= 5 | 드레인 타임아웃 (초). **정지 신호 인수 기한도 정한다** — SIGTERM/SIGINT를 받고 이 시간 안에 메인 루프가 정지 처리를 시작하지 않으면 데몬이 실패 코드로 스스로 종료한다. systemd `TimeoutStopSec`(180)보다 작게 둔다(같거나 크면 이 보호가 사라진다) |
@@ -7504,33 +7941,33 @@ raw 숫자 리터럴로 별도 의미를 만들지 않습니다.
 
 ### 18.6 프로젝트 통계
 
-2026-11-18 공개 `2.2.1` 소스의 현재 도움말·필수 gate는 다음과 같습니다. 소스 게시와
+2026-12-09 공개 `2.2.2` 소스의 현재 도움말·필수 gate는 다음과 같습니다. 소스 게시와
 전체 실환경 인증은 구분합니다.
 
 | 현재 항목 | 값·범위 |
 |---|---|
-| 도움말 표시 | RPC 320·REST 227 (`make check-help-counts`) |
+| 도움말 표시 | RPC 322·REST 230 (`make check-help-counts`) |
 | 지원 범위 | Single Edge·OVA·로컬 백업, AWS/S3 제거 |
-| 활성 DB | 9개·영구 테이블 29개; 과거 Cloud DB는 자동 삭제하지 않음 |
-| Web UI | `tests/ui/*.test.mjs` 80개 |
+| 활성 DB | 10개·영구 테이블 33개; 과거 Cloud DB는 자동 삭제하지 않음 |
+| Web UI | `tests/ui/*.test.mjs` 82개 |
 | 주요 정적 게이트 | `make -j1 check-all` 48개 게이트 |
 | 운영 기능 아티팩트 | 공개 소스 검증과 별도이며 실제 설치본의 source commit으로 확인 |
 
 
-다음 수치는 2026-11-18 공개 `2.2.1` 소스의 추적 파일과 `Makefile`,
+다음 수치는 2026-12-09 공개 `2.2.2` 소스의 추적 파일과 `Makefile`,
 `make check-rbac`를 대조한 스냅샷입니다. 시험 통과 수는 같은 소스의 게시 전 검증 기록이며,
 이번 문서 현행화에서 전체 제품 시험을 다시 실행했다는 뜻은 아닙니다.
 
-| 항목 | 2026-11-18 기준 |
+| 항목 | 2026-12-09 기준 |
 |------|----------------|
 | C 표준 | `-std=gnu23` |
-| 에디션·버전 | Single Edge · `2.2.1` |
-| RPC 등록/정책 | RPC 321건, 정책 매핑 336건, 정책표 밖 조회성 VIEWER 기본 0건 — 모든 라우트가 정책표에 매핑됨 (`make check-rbac`) |
-| C/H 소스 | `src/` 아래 C 285개, 헤더 256개, 총 237,971행 (공백 포함) |
-| Web UI | `ui/modules/*.js` 31개, 추적 UI 파일 66개 |
-| 테스트 파일 | `tests/` C 202개, `tests/integration/` 116개, `tests/ui/*.test.mjs` 80개 |
+| 에디션·버전 | Single Edge · `2.2.2` |
+| RPC 등록/정책 | RPC 323건, 정책 매핑 338건, 정책표 밖 조회성 VIEWER 기본 0건 — 모든 라우트가 정책표에 매핑됨 (`make check-rbac`) |
+| C/H 소스 | `src/` 아래 C 310개, 헤더 279개, 총 248,205행 (공백 포함) |
+| Web UI | `ui/modules/*.js` 33개, 추적 UI 파일 68개 |
+| 테스트 파일 | `tests/` C 212개, `tests/integration/` 153개, `tests/ui/*.test.mjs` 82개 |
 | 공개 문서 사이트 | 21개 운영 가이드 장 + DB 아키텍처, 8개 분류·22개 문서 |
-| 공개 소스 검증 기록 | release·debug 빌드 각각 C 2,675 PASS·22 SKIP, audit startup 5 PASS, UI 755 PASS |
+| 공개 소스 검증 기록 | release·debug 빌드 각각 C 2946 PASS·25 SKIP, audit startup 5 PASS, UI 774 PASS |
 | 계약 게이트 | `make check-all` 48개 — 정확한 목록은 Makefile 의존성과 22.4절 |
 | 운영 인증 경계 | 지정 시험 통과와 전체 감사·지원 환경 인증은 별도이며 22.8절 참조 |
 
@@ -7598,7 +8035,7 @@ UI 512 PASS·게이트 40)은 22.8절, 2026-08-31 C 1,375/1,375·게이트 38/38
 | VM clone | `./test_runner -p /vm_clone_plan`, `scripts/check_vm_clone_cleanup.py`, [ADR-0023](../docs/adr/0023-vm-clone-beta-safety-guard.md) 실환경 기준 확인 |
 | Web UI | `PCV_NO_DEPLOY=1 scripts/bundle-ui.sh`, `python3 scripts/check_ui_bundle_fresh.py`, `node --check ui/app.bundle.js`, 공개 URL의 bundle/guide/SW 해시 확인 |
 | REST surface | `scripts/verify_api_consistency.sh`, 인증/권한/에러 응답 확인 |
-| ZFS inflight/metric | ZFS inflight 정적 검사와 Web UI 모니터링 노출 검사 |
+| ZFS inflight/metric | ZFS inflight lock 지표 정적 검사 |
 | 문서만 변경 | `git diff --check`, 공개 가이드 배포 시 `/ui/guide-content.md` 해시 확인 |
 
 ### 19.6 운영 디버깅 플레이북
@@ -7909,6 +8346,8 @@ ptbl_free(t);
 | CSV | `--format=csv` | RFC 4180 CSV |
 | Plain | `--format=plain` | 색상·테두리 없는 탭 구분 출력 |
 
+테이블·CSV·Plain 출력과 오류 문구에서는 서버가 준 문자열의 제어문자(탭·줄바꿈 제외)를 `?`로 바꿉니다. `--format=json`은 응답 원문을 그대로 냅니다. `container logs`, `container exec`, `vm guest-exec`는 게스트·컨테이너의 출력을 원문 그대로 보여 주므로(이 명령의 오류 문구는 치환합니다), 믿을 수 없는 대상의 출력은 `less`처럼 제어문자를 해석하지 않는 도구로 넘겨 봅니다. `--verbose`의 송수신 덤프와 `grpc test`의 응답 출력도 원문입니다. 줄바꿈과 탭은 남으므로 문자열 하나가 여러 줄로 보일 수 있습니다.
+
 ### 21.5 디스패처 핸들러 시그니처 (`src/api/dispatcher.c`, `src/modules/dispatcher/handler_*.c`)
 
 RPC 핸들러는 모두 **같은 시그니처**를 가지며, `g_rpc_routes` 해시테이블이
@@ -8142,6 +8581,11 @@ git commit --no-verify -m "fix: 긴급 수정"
 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 실제 업그레이드·되돌림을
 확인했습니다. 컨테이너 검증에는 systemd 부팅, 실제 KVM 작업과 커널 BPF 적재가 포함되지 않습니다.
 
+**2026-12-09 현재 소스 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다(아래 2.2.1 뒤 공개 main 변경 포함).
+변경 목록은 `CHANGELOG.md`의 2.2.2 항목을 따릅니다.
+게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다.
+패키지 검사, 격리된 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 2.2.1 → 2.2.2 실제 업그레이드도 확인했습니다. 컨테이너 검증에는 systemd 부팅, 실제 KVM 작업과 커널 BPF 적재가 포함되지 않습니다.
+
 **2026-11-18 2.2.1 이후 공개 main:** 새 릴리스 없이 2.2.1 뒤의 후속 변경을 담습니다. BPF 오브젝트를 고정 스테이징 경로에서 컴파일해
 체크아웃 경로와 무관하게 같은 바이트로 빌드하고, 데몬을 띄우는 통합 시험 17개를 격리 데몬 하네스로 옮겼으며, 전체 아키텍처 그림 두 장에
 오프로드 레인·VM 읽기 범위·VM 진단 표본기·지운 이름 묘비를 더했습니다. 변경 목록은 `CHANGELOG.md` 맨 위 '2026-11-18 2.2.1 이후 main 변경'
@@ -8153,7 +8597,7 @@ VM 진단 응답으로 채워집니다. 2026-11-19 변경은 응답 필드 하�
 `vm_config_history.db`(공개 DB 10개째, 키 파일 별도), `daemon.conf`의 `[vm_config_history]` 절입니다. 2026-11-21에는 DPDK VM의
 관리형 vhost port에 VM 단위 PMD 정렬(6.8.1절)을 더했습니다 — `daemon.conf`의 `[dpdk] vhost_pmd_affinity`(기본 `auto`), `dpdk.status`
 응답의 `vhost_pmd_affinity` 관측 객체, 감사 `vm.dpdk_vhost.pmd`이며 CPU 할당기가 PMD 코어를 VM 전용 코어 후보에서 뺍니다.
-제품 버전 문자열은 `2.2.1` 그대로입니다.
+그때의 제품 버전 문자열은 `2.2.1`이었습니다.
 
 **2026-11-11 이후 공개 main:** 새 릴리스 없이 2.2.0 뒤의 후속 변경을 담습니다. ZFS 풀 잠금 자가 초기화의 스레드 안전성 수정,
 도움말 모니터링 카드의 메트릭 경로 수정, C·브라우저 UI 시험 보강(`tests/ui/*.test.mjs` 69개 → 77개)이 들어 있습니다.
@@ -8195,8 +8639,8 @@ Trace·VNC·OVA·자가 치유 보강을 포함합니다. 버전 2.0.0을 유지
 
 #### 2026-09-15 검증 기록 (과거 회차, 2.0.0)
 
-아래 표는 2.0.0 공개 소스 `22d6912` 회차의 기록입니다. 현재 `2.2.1`의 검증 결과가 아니며,
-2.2.1 게시 전 검증은 위 2.2.1 항목을 따릅니다.
+아래 표는 2.0.0 공개 소스 `22d6912` 회차의 기록입니다. 현재 `2.2.2`의 검증 결과가 아니며,
+2.2.2 게시 전 검증은 위 2.2.2 항목을 따릅니다.
 
 | 항목 | 공개 근거와 확인 범위 |
 |---|---|
@@ -8211,8 +8655,8 @@ Trace·VNC·OVA·자가 치유 보강을 포함합니다. 버전 2.0.0을 유지
 지정 Valgrind 통과는 이전 전체 검사 잔여를 닫는 근거가 아닙니다. 미검토 소스,
 결과·자원 회수 계약, 전체 메모리 검사와 지원 환경 인증이 남아 있어 이 회차의 전체 감사는
 `FAIL(미완료)`로 남겼습니다. 개발선의 22.7절 이력과 이 공개 소스 회차의 결과를 합산하지
-않습니다. 지금 공개 제품 버전은 `2.2.1`이며 이 회차는 2.0.0 기준입니다.
+않습니다. 지금 공개 제품 버전은 `2.2.2`이며 이 회차는 2.0.0 기준입니다.
 
 ---
 
-> PureCVisor v2.2.1 Complete Guide — 22장 끝.
+> PureCVisor v2.2.2 Complete Guide — 22장 끝.

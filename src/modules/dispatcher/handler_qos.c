@@ -103,6 +103,7 @@
 #include "modules/dispatcher/handler_alert.h"
 #include "modules/dispatcher/handler_daemon.h"
 #include "modules/dispatcher/handler_qos.h"
+#include "modules/resource/resource_gate.h"
 #include "api/dispatcher_internal.h"
 
 
@@ -409,6 +410,20 @@ handle_qos_tenant_get(JsonObject *params, const gchar *rpc_id,
     if (!tenant || !*tenant || !pcv_validate_vm_name(tenant)) {
         gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
             "Missing/invalid required parameter: tenant");
+        pure_uds_server_send_response(server, connection, err);
+        g_free(err);
+        return;
+    }
+
+    PcvResCaller caller;
+    pcv_res_caller_init(&caller, params, connection);
+    gboolean allowed = pcv_res_check_tenant_name(&caller, tenant) == PCV_RES_ALLOW;
+    if (!allowed)
+        pcv_audit_log(caller.subject, "qos.tenant.get", tenant, "denied", PURE_RPC_ERR_FORBIDDEN, 0, NULL);
+    pcv_res_caller_clear(&caller);
+    if (!allowed) {
+        gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_FORBIDDEN,
+            "Permission denied: tenant QoS is limited to your own tenant");
         pure_uds_server_send_response(server, connection, err);
         g_free(err);
         return;

@@ -101,6 +101,22 @@ def test_ctx_free_without_unlock_fails():
     assert _run_gate_on(_mutate(CTX_FREE_UNLOCK, "")) == 1
 
 
+OWNER_CAPTURE = '    ctx->owner = g_strdup(pcv_disp_json_string_member(params, "_pcv_caller_sub"));\n'
+OWNER_APPLY = "pcv_vm_xml_with_owner_metadata(domain_xml, ctx->owner)"
+OWNER_CHECK_FAIL = '                audit_error = "owner metadata failed";\n                g_free(domain_xml);\n                goto import_define_fail;\n'
+
+def test_missing_owner_capture_fails():
+
+    assert _run_gate_on(_mutate(OWNER_CAPTURE, "")) == 1
+
+def test_define_without_owner_fails():
+
+    assert _run_gate_on(_mutate(OWNER_APPLY, "g_strdup(domain_xml)")) == 1
+
+def test_owner_failure_that_defines_anyway_fails():
+
+    assert _run_gate_on(_mutate(OWNER_CHECK_FAIL, OWNER_CHECK_FAIL.replace("                goto import_define_fail;\n", ""))) == 1
+
 if __name__ == "__main__":
     tests = [v for k, v in sorted(globals().items()) if k.startswith("test_") and callable(v)]
     failed = 0

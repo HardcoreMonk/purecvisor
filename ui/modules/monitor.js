@@ -235,53 +235,6 @@ window.monHist = monHist;
 function _parseLabels(raw) { const o = {}; raw.replace(/(\w+)="((?:[^"\\]|\\.)*)"/g, (_, k, v) => { o[k] = v.replace(/\\(.)/g, (x, c) => (c === 'n' ? '\n' : c)); }); return o; }
 window._parseLabels = _parseLabels;
 
-function _newZfsLocks() {
-  return { total: 0, ok: 0, busy: 0, error: 0, unknown: 0, waitSumMs: 0, waitCount: 0, byOp: {} };
-}
-
-function _zfsLockOp(stats, op) {
-  var key = op || 'unknown';
-  if (!stats.byOp[key]) stats.byOp[key] = { total: 0, ok: 0, busy: 0, error: 0, unknown: 0, waitSumMs: 0, waitCount: 0 };
-  return stats.byOp[key];
-}
-
-   
-                                                                    
-  
-                                                 
-                                               
-                                            
-  
-                                                           
-                                                           
-                                      
-                                                                
-                                                      
-  
-                                       
-                                                              
-                                                                            
-                                                                      
-   
-function _recordZfsLockMetric(m, key, labels, value) {
-  if (!m.zfsLocks) m.zfsLocks = _newZfsLocks();
-  var op = labels.op || 'unknown';
-  var result = labels.result || 'unknown';
-  var opStats = _zfsLockOp(m.zfsLocks, op);
-  if (key === 'purecvisor_zfs_inflight_lock_acquired_total') {
-    m.zfsLocks.total += value;
-    m.zfsLocks[result] = (m.zfsLocks[result] || 0) + value;
-    opStats.total += value;
-    opStats[result] = (opStats[result] || 0) + value;
-  } else if (key === 'purecvisor_zfs_inflight_lock_wait_ms_sum') {
-    m.zfsLocks.waitSumMs += value;
-    opStats.waitSumMs += value;
-  } else if (key === 'purecvisor_zfs_inflight_lock_wait_ms_count') {
-    m.zfsLocks.waitCount += value;
-    opStats.waitCount += value;
-  }
-}
-
                                              
 
                                                           
@@ -346,7 +299,8 @@ async function fetchAllMetrics() {
   const all = await Promise.all(MON_NODES.map(async (nd) => {
     try {
       const txt = await _fetchMetricsText(_buildMetricsUrl(nd.ip));
-      const m = { node: nd.name, ip: nd.ip, vms: [], cores: {}, memInfo: {}, filesystems: [], disks: {}, netdevs: {}, hwmon: [], sockstat: {}, vmstat: {}, pressure: {}, zfsLocks: _newZfsLocks() };
+
+      const m = { node: nd.name, ip: nd.ip, vms: [], cores: {}, memInfo: {}, filesystems: [], disks: {}, netdevs: {}, hwmon: [], sockstat: {}, vmstat: {}, pressure: {} };
       txt.split('\n').forEach(l => {
         if (l.startsWith('#') || !l.trim()) return;
         const sp = l.match(/^([a-zA-Z_][a-zA-Z0-9_]*)(\{(?:[^}"]|"(?:[^"\\]|\\.)*")*\})?\s+(.+)$/);
@@ -392,11 +346,6 @@ async function fetchAllMetrics() {
         if (k === 'purecvisor_keepalived_master') m.keepalived_master = v;
         if (k === 'purecvisor_keepalived_vip_owner') m.keepalived_vip_owner = v;
         if (k === 'purecvisor_anomaly_score' && lb.metric) { if (!m.anomaly_scores) m.anomaly_scores = {}; m.anomaly_scores[lb.metric] = v; }
-        if (k === 'purecvisor_zfs_inflight_lock_acquired_total' ||
-            k === 'purecvisor_zfs_inflight_lock_wait_ms_sum' ||
-            k === 'purecvisor_zfs_inflight_lock_wait_ms_count') {
-          _recordZfsLockMetric(m, k, lb, v);
-        }
       });
       if (!monHist[nd.ip]) monHist[nd.ip] = { cpu: [], mem: [], disk: [], netRx: [], netTx: [], ts: [] };
       const hi = monHist[nd.ip]; hi.cpu.push(m.cpu || 0); hi.mem.push(m.mem || 0); hi.disk.push(m.disk || 0); hi.ts.push(Date.now());
@@ -406,7 +355,7 @@ async function fetchAllMetrics() {
       [hi.cpu, hi.mem, hi.disk, hi.netRx, hi.netTx, hi.ts].forEach(a => { while (a.length > 60) a.shift(); });
       return m;
     } catch (e) {
-      return { node: nd.name, ip: nd.ip, cpu: 0, mem: 0, disk: 0, error: true, vms: [], cores: {}, memInfo: {}, filesystems: [], disks: {}, netdevs: {}, hwmon: [], sockstat: {}, vmstat: {}, pressure: {}, zfsLocks: _newZfsLocks() };
+      return { node: nd.name, ip: nd.ip, cpu: 0, mem: 0, disk: 0, error: true, vms: [], cores: {}, memInfo: {}, filesystems: [], disks: {}, netdevs: {}, hwmon: [], sockstat: {}, vmstat: {}, pressure: {} };
     }
   }));
   return all;
@@ -1413,78 +1362,6 @@ window.renderMonVms = renderMonVms;
 
                                                   
                                                       
-function _aggregateZfsLocks(all) {
-  var total = _newZfsLocks();
-  (all || []).forEach(function(n) {
-    var s = n.zfsLocks || _newZfsLocks();
-    ['total', 'ok', 'busy', 'error', 'unknown', 'waitSumMs', 'waitCount'].forEach(function(k) {
-      total[k] += s[k] || 0;
-    });
-    Object.keys(s.byOp || {}).forEach(function(op) {
-      var src = s.byOp[op];
-      var dst = _zfsLockOp(total, op);
-      ['total', 'ok', 'busy', 'error', 'unknown', 'waitSumMs', 'waitCount'].forEach(function(k) {
-        dst[k] += src[k] || 0;
-      });
-    });
-  });
-  return total;
-}
-
-   
-                                              
-  
-                                                    
-                                                     
-  
-                                                          
-                                                          
-                                                     
-                                                        
-   
-function _zfsLockPanel(all) {
-  var el = PCV.uxlib.el;
-  var s = _aggregateZfsLocks(all);
-  var avgWait = s.waitCount > 0 ? s.waitSumMs / s.waitCount : 0;
-  var children = [
-    el('h4', null, 'ZFS inflight lock'),
-    el('p', { class: 'color-muted text-11 mb-8' }, _L('ADR-0021 분산 락 획득 결과와 대기 시간을 표시합니다.', 'Shows ADR-0021 distributed lock acquisition results and wait time.'))
-  ];
-  if (s.total <= 0 && s.waitCount <= 0) {
-    children.push(el('div', { class: 'empty-state', style: 'padding:18px;text-align:left' },
-      el('div', { class: 'empty-state-text' }, 'No ZFS inflight lock samples yet'),
-      el('div', { class: 'color-muted text-12' }, _L('샘플은 ZFS create/destroy 작업이 실행된 뒤 Prometheus metric에서 집계됩니다.', 'Samples appear after ZFS create/destroy operations publish Prometheus metrics.'))));
-    return el('div', { class: 'hc mb-12' }, children);
-  }
-  children.push(el('div', { class: 'sg grid-5 mb-8' },
-    HN.card('Total', el('div', { class: 'stat-lg color-accent' }, Math.round(s.total).toLocaleString()), 'text-center'),
-    HN.card('OK', el('div', { class: 'stat-lg color-green' }, Math.round(s.ok || 0).toLocaleString()), 'text-center'),
-    HN.card('Busy', el('div', { class: 'stat-lg color-yellow' }, Math.round(s.busy || 0).toLocaleString()), 'text-center'),
-    HN.card('Error', el('div', { class: 'stat-lg color-red' }, Math.round(s.error || 0).toLocaleString()), 'text-center'),
-    HN.card('Avg wait', el('div', { class: 'stat-lg color-cyan' }, avgWait.toFixed(1) + 'ms'), 'text-center')));
-  children.push(el('table', { class: 'text-11' },
-    el('thead', null, el('tr', null, el('th', null, 'Op'), el('th', null, 'Total'), el('th', null, 'OK'), el('th', null, 'Busy'), el('th', null, 'Error'), el('th', null, 'Avg wait'))),
-    el('tbody', null, Object.keys(s.byOp).sort().map(function(op) {
-      var o = s.byOp[op];
-      var ow = o.waitCount > 0 ? o.waitSumMs / o.waitCount : 0;
-      return el('tr', null,
-        el('td', null, el('b', null, op)),
-        el('td', null, Math.round(o.total).toLocaleString()),
-        el('td', { class: 'color-green' }, Math.round(o.ok || 0).toLocaleString()),
-        el('td', { class: 'color-yellow' }, Math.round(o.busy || 0).toLocaleString()),
-        el('td', { class: 'color-red' }, Math.round(o.error || 0).toLocaleString()),
-        el('td', null, ow.toFixed(1) + 'ms'));
-    }))));
-  return el('div', { class: 'hc mb-12' }, children);
-}
-
-   
-                                                                 
-  
-                                                             
-                                                 
-                                       
-                                                            
                                                       
                                              
    
@@ -1558,7 +1435,7 @@ function renderMonStorage(b, all, allVms, totalRam, diag) {
         });
       }))), 'mb-12');
   clearEl(b);
-  b.appendChild(frag(HN.pagehead({ title: 'Storage & Capacity' }), datastoreCard, capGrid, capSpacer, _zfsLockPanel(all), trendsGrid, fsDivs, diskIoCard));
+  b.appendChild(frag(HN.pagehead({ title: 'Storage & Capacity' }), datastoreCard, capGrid, capSpacer, trendsGrid, fsDivs, diskIoCard));
   setTimeout(() => { const colors = [getChartColor('disk'), getChartColor('alt2'), getChartColor('alt3')]; all.forEach((n, i) => { const hi = monHist[n.ip] || { disk: [] }; drawLine('sd-' + n.ip, hi.disk, colors[i % 3], '%'); }); }, 50);
 }
 window.renderMonStorage = renderMonStorage;

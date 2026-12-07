@@ -1223,10 +1223,10 @@ _on_snap_create_done(GObject *src __attribute__((unused)), GAsyncResult *res,
     GError       *error = NULL;
     gboolean ok = pcv_lxc_snapshot_create_finish(res, &error);
     g_autofree gchar *target = g_strdup_printf("%s:%s", ctx->name, ctx->str_param ? ctx->str_param : "");
-    pcv_audit_log(pcv_drain_task_actor(res), "container.snapshot.create", target, ok ? "ok" : "fail", ok ? 0 : PURE_RPC_ERR_INTERNAL_ERROR, 0, "local");
+    const gint fail_code = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ? PURE_RPC_ERR_BUSY : PURE_RPC_ERR_INTERNAL_ERROR;
+    pcv_audit_log(pcv_drain_task_actor(res), "container.snapshot.create", target, ok ? "ok" : "fail", ok ? 0 : fail_code, 0, "local");
     if (!ok)
-        _send_error(ctx, PURE_RPC_ERR_INTERNAL_ERROR,
-                    error ? error->message : "snapshot.create failed");
+        _send_error(ctx, fail_code, error ? error->message : "snapshot.create failed");
     else
         _send_ok(ctx);
     if (error) g_error_free(error);
@@ -1743,40 +1743,19 @@ handle_container_env_set(JsonObject *params, const gchar *rpc_id,
         if (cfg_err) g_error_free(cfg_err);
         return;
     }
-    gchar *contents = NULL;
                                                                  
-    gchar *search_prefix = g_strdup_printf("lxc.environment = %s=", key);
                                                                              
     g_autoptr(GMutexLocker) cfg_lock = g_mutex_locker_new(pcv_lxc_config_mutex());
-
-                                                      
-    if (g_file_get_contents(config_path, &contents, NULL, NULL)) {
-        gchar **lines = g_strsplit(contents, "\n", -1);
-        GString *out = g_string_new(NULL);
-        for (gint i = 0; lines[i]; i++) {
-            gchar *trimmed = g_strstrip(g_strdup(lines[i]));                           
-            if (g_str_has_prefix(trimmed, search_prefix)) {
-                g_free(trimmed);
-                continue;               
-            }
-            g_free(trimmed);
-            g_string_append(out, lines[i]);                        
-            if (lines[i + 1]) g_string_append_c(out, '\n');
-        }
-        g_strfreev(lines);
-        g_free(contents);
-        contents = g_string_free(out, FALSE);                                      
-    }
-
-                                                                   
-    gchar *entry = g_strdup_printf("lxc.environment = %s=%s\n", key, value);
-    gchar *full = g_strconcat(contents ? contents : "", entry, NULL);
-    gboolean saved = g_file_set_contents(config_path, full, -1, NULL);
+    const PcvLxcEnvEdit env_edit = { key, value };
+    GError *write_err = NULL;
+    gboolean saved = pcv_lxc_userns_config_rewrite(PCV_LXC_PATH, name, pcv_lxc_env_rewrite, &env_edit, &write_err);
     g_clear_pointer(&cfg_lock, g_mutex_locker_free);
-    g_free(full); g_free(contents); g_free(entry); g_free(search_prefix); g_free(config_path);
+    g_free(config_path);
     pcv_vm_lock_release(op_lock);                  
     if (!saved) {
-        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INTERNAL_ERROR, "Failed to persist container environment");
+        g_autofree gchar *m = g_strdup_printf("Failed to persist container environment: %s", write_err ? write_err->message : "unknown");
+        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INTERNAL_ERROR, m);
+        g_clear_error(&write_err);
         pure_uds_server_send_response(server, conn, e); g_free(e); return;
     }
 
@@ -1925,31 +1904,19 @@ handle_container_env_delete(JsonObject *params, const gchar *rpc_id,
         if (cfg_err) g_error_free(cfg_err);
         return;
     }
-    gchar *contents = NULL;
-    gchar *search_prefix = g_strdup_printf("lxc.environment = %s=", key);
     g_autoptr(GMutexLocker) cfg_lock = g_mutex_locker_new(pcv_lxc_config_mutex());                             
-    if (g_file_get_contents(config_path, &contents, NULL, NULL)) {
-        gchar **lines = g_strsplit(contents, "\n", -1);
-        GString *out = g_string_new(NULL);
-        for (gint i = 0; lines[i]; i++) {
-            gchar *trimmed = g_strstrip(g_strdup(lines[i]));
-            if (g_str_has_prefix(trimmed, search_prefix)) {
-                g_free(trimmed);
-                continue;
-            }
-            g_free(trimmed);
-            g_string_append(out, lines[i]);
-            if (lines[i + 1]) g_string_append_c(out, '\n');
-        }
-        g_file_set_contents(config_path, out->str, -1, NULL);
-        g_string_free(out, TRUE);
-        g_strfreev(lines);
-        g_free(contents);
-    }
+    const PcvLxcEnvEdit env_edit = { key, NULL };
+    GError *write_err = NULL;
+    gboolean saved = pcv_lxc_userns_config_rewrite(PCV_LXC_PATH, name, pcv_lxc_env_rewrite, &env_edit, &write_err);
     g_clear_pointer(&cfg_lock, g_mutex_locker_free);                  
-    g_free(search_prefix);
     g_free(config_path);
     pcv_vm_lock_release(op_lock);                  
+    if (!saved) {
+        g_autofree gchar *m = g_strdup_printf("Failed to persist container environment: %s", write_err ? write_err->message : "unknown");
+        gchar *e = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INTERNAL_ERROR, m);
+        g_clear_error(&write_err);
+        pure_uds_server_send_response(server, conn, e); g_free(e); return;
+    }
 
     JsonObject *res_env = json_object_new();
     json_object_set_boolean_member(res_env, "success", TRUE);

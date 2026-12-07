@@ -87,8 +87,10 @@
 #include "pcv_config.h"
 
 #include <glib.h>
+#include <fcntl.h>
 #include <glib/gstdio.h>
 #include <stdio.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <string.h>
 #include <unistd.h>
@@ -547,6 +549,23 @@ _pcv_log_handler(const gchar    *log_domain,
                             
   
                                                         
+static FILE *
+_open_audit_log(void)
+{
+    int fd = open(AUDIT_LOG_PATH, O_WRONLY | O_APPEND | O_CREAT | O_CLOEXEC, 0640);
+    if (fd < 0)
+        return NULL;
+    struct stat st;
+    if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && fchmod(fd, 0640) != 0)
+        fprintf(stderr, "[pcv_log] Cannot set audit log mode %s: %s\n", AUDIT_LOG_PATH, g_strerror(errno));
+    FILE *fp = fdopen(fd, "a");
+    if (!fp) {
+        int saved = errno;
+        close(fd);
+        errno = saved;
+    }
+    return fp;
+}
                                                
   
                                               
@@ -579,7 +598,7 @@ pcv_log_init(void)
 
                                            
     if (g_mkdir_with_parents(AUDIT_LOG_DIR, 0750) == 0) {
-        g_pcv_log_state.audit_fp = fopen(AUDIT_LOG_PATH, "a");
+        g_pcv_log_state.audit_fp = _open_audit_log();
         if (!g_pcv_log_state.audit_fp)
             fprintf(stderr, "[pcv_log] Cannot open audit log %s: %s\n",
                     AUDIT_LOG_PATH, g_strerror(errno));
@@ -630,7 +649,7 @@ pcv_log_reopen_audit(void)
 {
     if (!g_pcv_log_state.initialized)
         return FALSE;
-    FILE *fresh = fopen(AUDIT_LOG_PATH, "a");
+    FILE *fresh = _open_audit_log();
     if (!fresh) {
         fprintf(stderr, "[pcv_log] Cannot reopen audit log %s: %s\n",
                 AUDIT_LOG_PATH, g_strerror(errno));

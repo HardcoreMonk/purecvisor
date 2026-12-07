@@ -33,6 +33,9 @@ import re
 import sys
 from pathlib import Path
 
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+from gate_structure import guard_violations
+
 ROOT = Path(__file__).resolve().parent.parent
 TARGET_REL = "src/api/uds_server.c"
 TARGET = ROOT / TARGET_REL
@@ -180,6 +183,13 @@ def scan_text(text: str):
     code = strip_code(text)
     perms_ok, perms_reasons = check_socket_perms(text, code)
     peer_ok, peer_reasons = check_peercred(code)
+
+    uses, ignored = guard_violations(text, "_uds_peer_is_root", must_end=r"return[^;{}]*;",
+                                     must_contain=(r"\bclose\s*\(|\bg_io_stream_close\s*\(",))
+    if uses < len(ACCEPT_FNS):
+        ignored.append(f"_uds_peer_is_root 거부 가드가 accept 경로 수({len(ACCEPT_FNS)})보다 적다")
+    peer_reasons = peer_reasons + ignored
+    peer_ok = not peer_reasons
     return perms_ok, perms_reasons, peer_ok, peer_reasons
 
 

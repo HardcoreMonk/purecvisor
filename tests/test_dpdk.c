@@ -32,6 +32,8 @@
 #include <sys/un.h>
 #include <unistd.h>
 #include "../src/modules/network/dpdk_manager.h"
+#include "../src/utils/pcv_spawn.h"
+#include "../src/modules/network/dpdk_pmd.h"
 
                              
 extern gboolean pcv_dpdk_is_available(void);
@@ -1939,6 +1941,57 @@ test_guard_real_host_readonly(void)
 }
 
                                               
+typedef struct { const gchar *value; guint calls, failures; } DpdkInitProbe;
+
+static gboolean
+dpdk_init_probe_spawn(gpointer data, const gchar * const *argv, gchar **out, gchar **err, GError **error)
+{
+    DpdkInitProbe *probe = data;
+    g_assert_cmpstr(argv[0], ==, "/bin/sh");
+    g_assert_nonnull(strstr(argv[2], "get Open_vSwitch . other_config:dpdk-init"));
+    probe->calls++;
+    if (!probe->value && !strstr(argv[2], "--if-exists")) {
+        probe->failures++;
+        if (err)
+            *err = g_strdup("");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "ovs-vsctl: no key");
+        return FALSE;
+    }
+    if (out)
+        *out = g_strdup(probe->value ? probe->value : "\n");
+    return TRUE;
+}
+
+void pcv_dpdk_pmd_test_set_appctl_runner(PcvDpdkPmdTestRunner fn, gpointer user_data);
+
+static gboolean
+dpdk_init_probe_no_mask(const gchar * const *argv, gchar **out, GError **error, gpointer data)
+{
+    (void)argv; (void)error; (void)data;
+    if (out)
+        *out = g_strdup("\n");
+    return TRUE;
+}
+
+static void
+test_dpdk_init_probe_missing_key_is_not_a_failure(void)
+{
+    static const struct { const gchar *value; gboolean available; } cases[] = {
+        {NULL, FALSE}, {"\"true\"\n", TRUE}, {"\"false\"\n", FALSE}};
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        DpdkInitProbe probe = {cases[i].value, 0, 0};
+        pcv_dpdk_pmd_test_set_appctl_runner(dpdk_init_probe_no_mask, NULL);
+        pcv_spawn_set_thread_override(dpdk_init_probe_spawn, &probe);
+        pcv_dpdk_init();
+        pcv_spawn_set_thread_override(NULL, NULL);
+        g_assert_cmpuint(probe.calls, >=, 1);
+        g_assert_cmpuint(probe.failures, ==, 0);
+        g_assert_cmpint(pcv_dpdk_is_available(), ==, cases[i].available);
+        pcv_dpdk_shutdown();
+    }
+    pcv_dpdk_pmd_test_set_appctl_runner(NULL, NULL);
+}
+
 static void test_dpdk_nic_null_failsecure(void) {
     gchar *reason = NULL;
     g_assert_true(pcv_dpdk_nic_is_protected(NULL, &reason));
@@ -1969,6 +2022,7 @@ static void test_dpdk_nic_malformed_failsecure(void) {
               
 
 void test_dpdk_register(void) {
+    g_test_add_func("/dpdk/init/probe_missing_key_is_not_a_failure", test_dpdk_init_probe_missing_key_is_not_a_failure);
     g_test_add_func("/dpdk/status/structure",          test_dpdk_status_structure);
     g_test_add_func("/dpdk/hugepage/structure",        test_dpdk_hugepage_structure);
     g_test_add_func("/dpdk/list/empty",                test_dpdk_list_empty);

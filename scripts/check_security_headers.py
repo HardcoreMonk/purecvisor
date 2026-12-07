@@ -73,6 +73,46 @@ def scan_text(text: str):
     return missing, True
 
 
+HEADER_CALL = re.compile(r'soup_message_headers_(?:replace|append)\s*\(\s*[\w>.-]+\s*,\s*'
+                         r'"(X-Frame-Options|Content-Security-Policy)"\s*,\s*([^;]*?)\)\s*;')
+CSP_DEFINE = re.compile(r'#define\s+PCV_CSP_POLICY((?:[^\n]*\\\n)*[^\n]*)')
+
+def csp_violations(policy: str) -> list:
+
+    directives = {}
+    for part in policy.split(";"):
+        words = part.split()
+        if words:
+            directives[words[0]] = words[1:]
+    found = []
+    if directives.get("default-src") != ["'self'"]:
+        found.append("CSP default-src 가 'self' 하나가 아니다")
+    for name, values in directives.items():
+        if "*" in values:
+            found.append(f"CSP {name} 에 * 원천")
+        if "'unsafe-eval'" in values:
+            found.append(f"CSP {name} 에 'unsafe-eval'")
+    if not set(directives.get("script-src", [])) <= {"'self'", "'unsafe-inline'"}:
+        found.append("CSP script-src 가 'self'·'unsafe-inline' 밖의 원천을 받는다")
+    return found
+
+def value_violations(code: str) -> list:
+
+    found = []
+    for header, value in HEADER_CALL.findall(code):
+        value = value.strip()
+        if header == "X-Frame-Options" and value not in ('"SAMEORIGIN"', '"DENY"'):
+            found.append(f"X-Frame-Options 값 {value} — SAMEORIGIN·DENY 만 허용")
+        if header == "Content-Security-Policy" and value != "PCV_CSP_POLICY":
+            found.append(f"Content-Security-Policy 값이 PCV_CSP_POLICY 가 아니다: {value[:40]}")
+    for body in CSP_DEFINE.findall(code):
+        found += csp_violations("".join(re.findall(r'"((?:\\.|[^"\\])*)"', body)))
+    return found
+
+def direct_error_writes(code: str) -> int:
+
+    return len(re.findall(r"\bsoup_server_message_set_response\s*\(", code))
+
 def main(argv=None) -> int:
     argv = list(sys.argv[1:]) if argv is None else list(argv)
     if argv:
@@ -83,6 +123,20 @@ def main(argv=None) -> int:
                                         for p in rpc_extract.rest_family(REST_ROOT)) + ")"
         text = rpc_extract.rest_family_text(REST_ROOT)
     missing, found = scan_text(text)
+    values = strip_comments(text)
+    if not argv:
+
+        define = (REST_ROOT / "src/api/rest_internal.h")
+        header_text = strip_comments(define.read_text(errors="replace")) if define.exists() else ""
+        values += "\n" + header_text
+    weakened = value_violations(values)
+    if not argv and not CSP_DEFINE.search(values):
+        weakened.append("PCV_CSP_POLICY 정의를 찾지 못함")
+    skeleton = REST_ROOT / "src/api/rest_server.c"
+    if not argv and skeleton.exists():
+        count = direct_error_writes(strip_comments(skeleton.read_text(errors="replace")))
+        if count:
+            weakened.append(f"rest_server.c 가 응답 본문을 직접 쓴다({count}곳) — pcv_rest_error·pcv_rest_send_json 을 거친다")
 
     print(f"[check-security-headers] /ui 정적 블록 {'발견' if found else '미발견'} / "
           f"필수 헤더 누락 {len(missing)}건")
@@ -95,7 +149,11 @@ def main(argv=None) -> int:
         print(f"[FAIL] /ui 정적 응답에 보안 헤더 누락: {', '.join(missing)} "
               "(clickjacking/MIME 스니핑 노출 재발)", file=sys.stderr)
         return 1
-    print("[PASS] /ui 정적 응답에 Content-Security-Policy + X-Frame-Options 부착됨")
+    if weakened:
+        for item in weakened:
+            print(f"[FAIL] {item}", file=sys.stderr)
+        return 1
+    print("[PASS] /ui 정적 응답에 Content-Security-Policy + X-Frame-Options 부착됨(값 확인)")
     return 0
 
 

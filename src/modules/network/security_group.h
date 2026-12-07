@@ -49,6 +49,9 @@ void       pcv_security_group_restore(void);
                                                               
                                                           
 gboolean   pcv_security_group_db_prepare_file(const gchar *db_path);
+
+gboolean   pcv_security_group_state_unknown(void);
+void       pcv_security_group_state_set_unknown(gboolean unknown);
 void       pcv_security_group_overlay_exclusion_audit(void);                            
 
                                                                  

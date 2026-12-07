@@ -16,7 +16,12 @@
 #include "modules/network/vpc/vpc_fence.h"
 #include "modules/network/vpc/vpc_model.h"
 #include "modules/network/vpc/vpc_store.h"
+#include "modules/network/vpc/vpc_manager.h"
 #include "utils/pcv_spawn.h"
+#include "test_host_isolation.h"
+#include <sqlite3.h>
+
+extern void pcv_security_group_restore(void);
 
 typedef struct {
     gchar *dir;
@@ -771,6 +776,167 @@ test_down_scopes(FenceFx *f, gconstpointer unused)
     g_free(linux_vpc); g_free(healthy); g_free(broken);
 }
 
+static void
+_sg_state_load_fails(gboolean fail)
+{
+    if (fail) pcv_security_group_restore();
+    sqlite3 *db = NULL;
+    g_assert_true(g_str_has_prefix(pcv_test_sg_db_path(), pcv_test_host_root_dir()));
+    g_assert_cmpint(sqlite3_open(pcv_test_sg_db_path(), &db), ==, SQLITE_OK);
+    sqlite3_busy_timeout(db, 5000);
+    g_assert_cmpint(sqlite3_exec(db, fail
+        ? "ALTER TABLE sg_vm_bindings RENAME TO sg_vm_bindings_hidden;"
+        : "ALTER TABLE sg_vm_bindings_hidden RENAME TO sg_vm_bindings;", NULL, NULL, NULL), ==, SQLITE_OK);
+    sqlite3_close(db);
+    pcv_security_group_restore();
+}
+
+static void
+test_sg_unloaded_sync_policy_keeps_acl(FenceFx *f, gconstpointer unused)
+{
+    (void)unused;
+    gchar *id = _ovn_vpc(f, "ovn-a", "ACTIVE");
+    _pg_add(f, id, "local-vpc");
+    _active_attachment(f, id);
+    JsonObject *vpc = _get_vpc(f, id);
+    JsonArray *attachments = pcv_vpc_store_list_attachments(f->store, id, NULL, NULL);
+    _sg_state_load_fails(TRUE);
+    GError *error = NULL;
+    const gboolean ok = pcv_vpc_ovn_sync_policy(vpc, attachments, FALSE, &error);
+    const gboolean wrote = _log_has(f->nb_log, "acl-add") || _log_has(f->nb_log, "acl-del");
+    _sg_state_load_fails(FALSE);
+    g_assert_false(wrote);
+    g_assert_false(ok);
+    g_assert_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE);
+    g_clear_error(&error);
+    g_assert_true(pcv_vpc_ovn_sync_policy(vpc, attachments, FALSE, &error));
+    g_assert_no_error(error);
+    g_assert_true(_log_has(f->nb_log, "acl-add"));
+    json_array_unref(attachments);
+    json_object_unref(vpc);
+    g_free(id);
+}
+
+static void
+test_sg_unloaded_mutation_refused_before_quarantine(FenceFx *f, gconstpointer unused)
+{
+    (void)unused;
+    gchar *id = _ovn_vpc(f, "ovn-a", "ACTIVE");
+    _pg_add(f, id, "local-vpc");
+    _sg_state_load_fails(TRUE);
+    g_remove(f->nft_log);
+    GError *error = NULL;
+    const gboolean ok = pcv_vpc_fence_quarantine(f->store, NULL, &error);
+    const gboolean wrote = _log_has(f->nb_log, "acl-");
+    const gboolean touched_nft = g_file_test(f->nft_log, G_FILE_TEST_EXISTS);
+    _sg_state_load_fails(FALSE);
+    g_assert_false(ok);
+    g_assert_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE);
+    g_clear_error(&error);
+    g_assert_false(wrote);
+    g_assert_false(touched_nft);
+    g_free(id);
+}
+
+static void
+test_sg_unloaded_without_ovn_still_fences(FenceFx *f, gconstpointer unused)
+{
+    (void)unused;
+    _sg_state_load_fails(TRUE);
+    GError *error = NULL;
+    const gboolean ok = pcv_vpc_fence_quarantine(f->store, NULL, &error);
+    _sg_state_load_fails(FALSE);
+    g_assert_true(ok);
+    g_assert_no_error(error);
+}
+
+static void
+test_sg_unloaded_reconcile_leaves_ovn(FenceFx *f, gconstpointer unused)
+{
+    (void)unused;
+    gchar *live = _ovn_vpc(f, "a-live", "ACTIVE");
+    gchar *held = _ovn_vpc(f, "b-held", "DEGRADED");
+    _pg_add(f, live, "local-vpc");
+    _pg_add(f, held, "local-vpc");
+    _active_attachment(f, live);
+    JsonArray *vpcs = pcv_vpc_store_list_vpcs(f->store, NULL, NULL);
+    GHashTable *failed = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, g_free);
+    _sg_state_load_fails(TRUE);
+    GError *error = NULL;
+    const gboolean begin = pcv_vpc_fence_reconcile_ovn_begin(f->store, vpcs, "100.64.0.0/16", failed, &error);
+    const gboolean clear = pcv_vpc_fence_reconcile_ovn_clear(f->store, failed, &error);
+    const gboolean wrote = _log_has(f->nb_log, "acl-");
+    _sg_state_load_fails(FALSE);
+    g_assert_true(begin);
+    g_assert_true(clear);
+    g_assert_no_error(error);
+    g_assert_false(wrote);
+    g_assert_cmpuint(g_hash_table_size(failed), ==, 0);
+    _assert_vpc_state(f, live, "ACTIVE");
+    _assert_vpc_state(f, held, "DEGRADED");
+    g_hash_table_unref(failed);
+    json_array_unref(vpcs);
+    g_free(held); g_free(live);
+}
+
+static void
+test_sg_unloaded_vm_sync_leaves_vpc(FenceFx *f, gconstpointer unused)
+{
+    (void)unused;
+    gchar *id = _ovn_vpc(f, "ovn-a", "ACTIVE");
+    _pg_add(f, id, "local-vpc");
+    _active_attachment(f, id);
+    _sg_state_load_fails(TRUE);
+    GError *error = NULL;
+    const gboolean ok = pcv_vpc_fence_security_group_sync(f->store, id, &error);
+    const gboolean wrote = _log_has(f->nb_log, "acl-");
+    _sg_state_load_fails(FALSE);
+    g_assert_false(ok);
+    g_assert_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE);
+    g_clear_error(&error);
+    g_assert_false(wrote);
+    _assert_vpc_state(f, id, "ACTIVE");
+    g_free(id);
+}
+
+static void
+test_sg_unloaded_full_reconcile_writes_no_nb(FenceFx *f, gconstpointer unused)
+{
+    (void)unused;
+    gchar *id = _ovn_vpc(f, "ovn-a", "ACTIVE");
+    _pg_add(f, id, "local-vpc");
+    _active_attachment(f, id);
+    JsonArray *before = pcv_vpc_store_list_subnets(f->store, id, NULL, NULL);
+    g_autofree gchar *subnet_state = g_strdup(json_object_get_string_member(
+        json_array_get_object_element(before, 0), "state"));
+    json_array_unref(before);
+    g_autofree gchar *db = g_build_filename(f->dir, "vpc.db", NULL);
+    pcv_vpc_shutdown();
+    GError *error = NULL;
+    g_assert_true(pcv_vpc_init(db, &error));
+    _sg_state_load_fails(TRUE);
+    const gboolean ok = pcv_vpc_reconcile(&error);
+    _sg_state_load_fails(FALSE);
+    pcv_vpc_shutdown();
+    static const gchar *const writes[] = { "acl-", "lr-add", "ls-add", "lrp-add", "lsp-add", "lsp-set" };
+    for (guint i = 0; i < G_N_ELEMENTS(writes); i++)
+        if (_log_has(f->nb_log, writes[i]))
+            g_error("SG 미적재 reconcile 이 NB 에 '%s' 를 썼다", writes[i]);
+    g_assert_false(ok);
+    g_assert_error(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE);
+    g_assert_nonnull(strstr(error->message, "Security Group"));
+    g_assert_null(strstr(error->message, "attachment가 quarantine"));
+    g_clear_error(&error);
+    _assert_vpc_state(f, id, "ACTIVE");
+    JsonArray *after = pcv_vpc_store_list_subnets(f->store, id, NULL, NULL);
+    g_assert_cmpstr(json_object_get_string_member(json_array_get_object_element(after, 0), "state"), ==, subnet_state);
+    json_array_unref(after);
+    JsonArray *attachments = pcv_vpc_store_list_attachments(f->store, id, NULL, NULL);
+    g_assert_cmpstr(json_object_get_string_member(json_array_get_object_element(attachments, 0), "state"), ==, "ACTIVE");
+    json_array_unref(attachments);
+    g_free(id);
+}
+
 void test_vpc_fence_register(void);
 
 void
@@ -801,5 +967,11 @@ test_vpc_fence_register(void)
     FENCE_ADD("quarantine_skips_self", test_quarantine_skips_self);
     FENCE_ADD("reconcile_begin_records_per_vpc", test_reconcile_begin_records_per_vpc);
     FENCE_ADD("down_scopes", test_down_scopes);
+    FENCE_ADD("sg_unloaded_sync_policy_keeps_acl", test_sg_unloaded_sync_policy_keeps_acl);
+    FENCE_ADD("sg_unloaded_mutation_refused_before_quarantine", test_sg_unloaded_mutation_refused_before_quarantine);
+    FENCE_ADD("sg_unloaded_without_ovn_still_fences", test_sg_unloaded_without_ovn_still_fences);
+    FENCE_ADD("sg_unloaded_reconcile_leaves_ovn", test_sg_unloaded_reconcile_leaves_ovn);
+    FENCE_ADD("sg_unloaded_vm_sync_leaves_vpc", test_sg_unloaded_vm_sync_leaves_vpc);
+    FENCE_ADD("sg_unloaded_full_reconcile_writes_no_nb", test_sg_unloaded_full_reconcile_writes_no_nb);
 #undef FENCE_ADD
 }

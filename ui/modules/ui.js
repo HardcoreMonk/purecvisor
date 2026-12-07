@@ -268,6 +268,14 @@ var HN = {
   },
   gauge: function (opts) {
     var el = PCV.uxlib.el;
+
+    if (opts.value === null || opts.value === undefined) {
+      if (opts.inline) return el('div', { class: 'gauge gauge-inline g-idle' }, el('div', { class: 'track' }));
+      return el('div', { class: 'gauge g-idle' },
+        el('div', { class: 'gauge-top' }, el('span', { class: 'gauge-metric' }, '—')),
+        el('div', { class: 'track' }),
+        el('div', { class: 'gauge-scale' }, el('span', { class: 'gauge-lbl' }, opts.label || '')));
+    }
     var level = HN.gaugeLevel(opts.value, opts.warn, opts.crit);
     var pct = Math.max(0, Math.min(100, opts.value));
     if (opts.inline) {

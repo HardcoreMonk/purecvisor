@@ -25,6 +25,8 @@
 set -uo pipefail
 
 ROOT="${PCV_MEMCHECK_ROOT:-$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)}"
+
+ROOT_NS="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)/run_root_in_private_ns.sh"
 RUNNER="${1:-./test_runner}"
 LOG_DIR="${MEMCHECK_LOG_DIR:-valgrind_shards}"
 SEED_FILE="tests/memcheck_durations.tsv"
@@ -149,7 +151,7 @@ start_unit() {
     mkdir -m 1777 "$tmp" || die "단위 TMPDIR를 만들지 못했다: $tmp"
                                                                    
                                
-    sudo env TMPDIR="$tmp" G_SLICE=always-malloc G_DEBUG=gc-friendly valgrind "${VALGRIND_OPTS[@]}" \
+    bash "$ROOT_NS" env TMPDIR="$tmp" G_SLICE=always-malloc G_DEBUG=gc-friendly valgrind "${VALGRIND_OPTS[@]}" \
         "$RUNNER" -v -r "/$unit" >"$LOG_DIR/$unit.log" 2>&1 </dev/null &
     UNIT_OF_PID[$!]="$unit"
     START_US[$unit]="${EPOCHREALTIME//[.,]/}"

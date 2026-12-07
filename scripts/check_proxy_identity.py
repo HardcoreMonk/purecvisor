@@ -296,9 +296,15 @@ def scan_text(text: str, ws_text: str | None = None, identity_text: str | None =
     send_json_raw = rest_function_body(commentless, "_send_json")
     _reject_directives(reasons, "HSTS/external HTTPS", send_json_raw)
     _require(reasons, "HSTS/external HTTPS", send_json,
+             r"\bpcv_rest_add_security_headers\s*\(\s*msg\s*\)\s*;",
+             "_send_json 이 보안 헤더 도우미를 거치지 않음")
+    headers = rest_function_body(code, "pcv_rest_add_security_headers")
+    headers_raw = rest_function_body(commentless, "pcv_rest_add_security_headers")
+    _reject_directives(reasons, "HSTS/external HTTPS", headers_raw)
+    _require(reasons, "HSTS/external HTTPS", headers,
              r"pcv_rest_client_identity_get\s*\(\s*msg\s*\)",
              "요청 캐시 identity 미사용")
-    _require(reasons, "HSTS/external HTTPS", send_json,
+    _require(reasons, "HSTS/external HTTPS", headers,
              r"pcv_rest_client_identity_is_external_https\s*\(\s*identity\s*\)",
              "신뢰 프록시 external HTTPS 판정 미사용")
 

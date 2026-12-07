@@ -116,6 +116,102 @@ pcv_zfs_destroy_locked_short(const gchar *flag, const gchar *target,
 }
 
                                                                        
+static gboolean
+_zfs_verb(const gchar *verb, const gchar *flag, const gchar *a, const gchar *b, gint wait_ms,
+          gchar **stderr_out, GError **error)
+{
+    g_return_val_if_fail(a && *a, FALSE);
+    const gchar *argv[6] = {"zfs", verb, NULL, NULL, NULL, NULL};
+    guint n = 2;
+    if (flag)
+        argv[n++] = flag;
+    argv[n++] = a;
+    if (b)
+        argv[n++] = b;
+    return _zfs_run_locked(verb, argv, a, wait_ms, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_snapshot_locked(const gchar *snapshot, gchar **stderr_out, GError **error)
+{
+    return _zfs_verb("snapshot", NULL, snapshot, NULL, PCV_ZFS_EXEC_LOCK_WAIT_MS, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_snapshot_locked_short(const gchar *snapshot, gchar **stderr_out, GError **error)
+{
+    return _zfs_verb("snapshot", NULL, snapshot, NULL, PCV_ZFS_EXEC_SHORT_LOCK_WAIT_MS, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_rollback_locked(const gchar *snapshot, gchar **stderr_out, GError **error)
+{
+    return _zfs_verb("rollback", "-r", snapshot, NULL, PCV_ZFS_EXEC_LOCK_WAIT_MS, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_clone_locked(const gchar *snapshot, const gchar *dataset, gchar **stderr_out, GError **error)
+{
+    g_return_val_if_fail(dataset && *dataset, FALSE);
+    return _zfs_verb("clone", NULL, snapshot, dataset, PCV_ZFS_EXEC_LOCK_WAIT_MS, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_snapshot_locked_via(const gchar *snapshot, PcvZfsRunner run, gpointer data, GError **error)
+{
+    g_return_val_if_fail(snapshot && *snapshot && run, FALSE);
+    const gchar *argv[] = {"zfs", "snapshot", snapshot, NULL};
+    if (!pcv_zfs_pool_lock(snapshot, "snapshot", _zfs_lock_wait_ms(snapshot, PCV_ZFS_EXEC_LOCK_WAIT_MS), error))
+        return FALSE;
+    const gboolean ok = run(argv, data, error);
+    pcv_zfs_pool_unlock(snapshot);
+    return ok;
+}
+
+static gboolean
+_zfs_rename_try(const gchar *from, const gchar *to, gboolean undo, gchar **stderr_out, GError **error)
+{
+    g_return_val_if_fail(from && *from && to && *to, FALSE);
+    if (stderr_out)
+        *stderr_out = NULL;
+    const gboolean locked = pcv_zfs_pool_trylock(from, "rename", undo ? NULL : error);
+    if (!locked && !undo)
+        return FALSE;
+    if (!locked)
+        PCV_LOG_WARN("zfs_exec", "rename undo of '%s' runs while the pool is busy", from);
+    const gchar *argv[] = {"zfs", "rename", from, to, NULL};
+    g_autofree gchar *captured = NULL;
+    const gboolean ok = pcv_spawn_sync(argv, NULL, &captured, error);
+    if (locked)
+        pcv_zfs_pool_unlock(from);
+    if (stderr_out)
+        *stderr_out = g_steal_pointer(&captured);
+    return ok;
+}
+
+gboolean
+pcv_zfs_rename_try_locked(const gchar *from, const gchar *to, gchar **stderr_out, GError **error)
+{
+    return _zfs_rename_try(from, to, FALSE, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_rename_undo(const gchar *from, const gchar *to, gchar **stderr_out, GError **error)
+{
+    return _zfs_rename_try(from, to, TRUE, stderr_out, error);
+}
+
+gboolean
+pcv_zfs_pool_destroy_section_short(const gchar *pool, PcvZfsPoolSection section, GError **error)
+{
+    g_return_val_if_fail(pool && *pool && section, FALSE);
+    if (!pcv_zfs_pool_lock(pool, "destroy", _zfs_lock_wait_ms(pool, PCV_ZFS_EXEC_SHORT_LOCK_WAIT_MS), error))
+        return FALSE;
+    const gboolean ok = section(pool, error);
+    pcv_zfs_pool_unlock(pool);
+    return ok;
+}
+
 gboolean
 pcv_zfs_destroy_settling(const gchar *flag, const gchar *target, GError **error)
 {

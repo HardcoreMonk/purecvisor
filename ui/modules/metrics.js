@@ -26,6 +26,7 @@ function buf(key) {
                                                       
                                             
 function push(key, value) {
+  if (value === null || value === undefined) return;
   var v = Number(value);
   if (!isFinite(v)) return;
   var b = buf(key);

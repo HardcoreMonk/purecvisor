@@ -10,6 +10,8 @@
 > **현행화 기준:** 2026-09-15
 > **관련 문서:** [GUIDE.md](GUIDE.md), [PUBLIC_SOURCE_POLICY.md](PUBLIC_SOURCE_POLICY.md), [SERVICE_FUNCTIONAL_TEST_SCENARIOS.md](SERVICE_FUNCTIONAL_TEST_SCENARIOS.md), [PUBLIC_RELEASE_BOUNDARY.md](PUBLIC_RELEASE_BOUNDARY.md), [ADR_INDEX.md](ADR_INDEX.md), `docs/adr/`
 
+> **2026-12-09 현황:** 공개 `2.2.2`은 `2.2.1` 위에 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 더한 릴리스다. 게시 전 공개 계약 게이트 48개, release·debug C 단위 시험, 브라우저 UI 시험을 확인했다. 전체 감사·지원 환경 인증은 여전히 미완료다.
+>
 > **2026-11-18 현황:** 공개 `2.2.1`은 `2.2.0` 위에 VM 진단·ADMIN이 아닌 계정의 VM 읽기 범위와 소유자 이관·사용자와 API 키 이름 규칙·부팅 뒤 PCV 관리 브리지 VM 보완 시작·플러그인 API 내보내기를 더한 기능 릴리스다. 게시 전 공개 계약 게이트 48개, release·debug C 단위 시험, 브라우저 UI 시험, 패키지·격리 Ubuntu lifecycle과 개발 호스트 실제 업그레이드를 확인했다. 전체 감사·지원 환경 인증은 여전히 미완료다.
 >
 > **2026-11-11 현황:** 공개 `2.2.0`은 `2.1.0` 위에 호스트 장치 화면과 조회·USB 장치 영구 할당·Windows 게스트 명령 실행을 더한 기능 릴리스다. 게시 전 공개 계약 게이트 47개, release·debug C 단위 시험, 브라우저 UI 시험, 패키지·격리 Ubuntu lifecycle과 개발 호스트 실제 업그레이드를 확인했다. 전체 감사·지원 환경 인증은 여전히 미완료다.
@@ -153,13 +155,6 @@ ZFS inflight lock, Prometheus exporter, distributed lock 경로를 바꾸면 다
 
 ```bash
 python3 scripts/check_zfs_inflight_metrics.py
-```
-
-ZFS inflight lock metric을 Web UI 모니터링에 노출하는 경로를 바꾸면 다음 검증도 Level 1에 포함한다.
-
-```bash
-python3 scripts/check_zfs_inflight_monitor.py
-node --check ui/app.bundle.js
 ```
 
 dispatcher RPC 등록 또는 RBAC 정책 매핑을 바꾸면 다음 검증을 함께 실행한다.
@@ -690,16 +685,15 @@ namespace는 호스트와 공유한다. 운영 데몬이 도는 호스트에서 
 1. **기본은 비root**다. 개발·검증 기본 명령은 `make test_runner && ./test_runner -v`이며 root leaf는
    SKIP된다. `make test`, `make test-auto`, `make test-tap`, `make sanitize`, `make memcheck`,
    `make memcheck-sharded`, `make coverage`, `scripts/release.sh`는 내부에서 root로 test_runner를 부르므로
-   운영 겸용 호스트에서는 아래 3·4를 지킬 때만 실행한다. 이 가운데 `make test`(그것을 부르는 `scripts/release.sh`
-   포함)와 `make sanitize`의 root 단계는 공용 래퍼 `scripts/run_root_in_private_ns.sh`를 거친다. 래퍼는 사설 mount
+   운영 겸용 호스트에서는 아래 3·4를 지킬 때만 실행한다. 이 대상들(`make test`를 부르는 `scripts/release.sh`
+   포함)의 root 단계는 모두 공용 래퍼 `scripts/run_root_in_private_ns.sh`를 거친다. 래퍼는 사설 mount
    네임스페이스(`sudo unshare --mount --propagation private`) 안에서 운영 상태 경로(`/var/lib/purecvisor`,
    `/var/log/purecvisor`, `/etc/purecvisor`, `/run/purecvisor`, `/var/log/suricata`, `/run/libvirt`(덮은 뒤 `qemu/`
    재생성), `/run/openvswitch`, `/var/lib/lxc`, `/var/lib/libvirt/images` — 없는 경로는 건너뜀)를 빈 tmpfs로 덮고
    새 bpffs를 올린 뒤에만 시험을 실행하며, 덮기나 bpffs 올리기에 실패하면 시험을 돌리지 않고 97로 끝난다
    (fail-closed). 계약 시험은 `scripts/tests/test_root_private_ns.py`(`make check-public-comments` 안, 래퍼를 뺀
    레시피·목록에서 경로를 뺀 래퍼 반사실 포함)다. 래퍼는 파일 경로만 가린다 — systemd(dbus)·pid·네트워크는
-   호스트와 공유하므로 3·4의 규칙은 그대로다. 나머지 대상(`make test-auto`, `make test-tap`, `make memcheck`,
-   `make memcheck-sharded`, `make coverage`)은 래퍼 없이 `sudo ./test_runner`를 부른다.
+   호스트와 공유하므로 3·4의 규칙은 그대로다.
    `scripts/pre-commit`의 유닛 테스트 gate도 기본은
    비root 실행이고, root `make test`는 `PCV_PRECOMMIT_ROOT_TEST=1`일 때만 부른다. 저장소 로컬 설정
    `pcv.hook.skipRootSanitize=true`인 checkout에서는 pre-commit의 root ASan/UBSan 단계를 만들지 않고

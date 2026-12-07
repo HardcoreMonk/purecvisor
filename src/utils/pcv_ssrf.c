@@ -137,7 +137,7 @@ pcv_url_target_allowed(const gchar *url, GError **error)
     if (blocked) {
         g_set_error(error, G_IO_ERROR, G_IO_ERROR_PERMISSION_DENIED,
                     "SSRF guard: host '%s'가 차단 대역 %s로 resolve됨 "
-                    "(루프백/링크로컬)", host_dup, blocked_ip);
+                    "(링크로컬)", host_dup, blocked_ip);
         g_free(host_dup);
         return FALSE;
     }

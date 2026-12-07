@@ -121,6 +121,8 @@
 #include "modules/dispatcher/rpc_completion.h"                                                               
 #include "modules/dispatcher/snapshot_fallback_lock.h"                           
 #include "modules/backup/backup_scheduler.h"
+#include "modules/virt/vm_start_capacity.h"
+#include "modules/network/vpc/vpc_manager.h"
 
 #define SNAP_LOG_DOM "snapshot"
 
@@ -511,6 +513,15 @@ static void _rollback_task_data_free(gpointer p)
 }
 
                                                                               
+static void
+_rollback_refuse(GTask *task, gchar *reason, virDomainSnapshotPtr snap, virDomainPtr dom, virConnectPtr conn)
+{
+    g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "Rollback refused: %s", reason);
+    g_free(reason);
+    if (snap) virDomainSnapshotFree(snap);
+    if (dom) virDomainFree(dom);
+    virt_conn_pool_release(conn);
+}
                                                     
                                                              
                                                        
@@ -549,14 +560,24 @@ _rollback_worker(GTask        *task,
 
     virDomainPtr dom = virDomainLookupByName(conn, d->vm_name);
     gboolean was_running = FALSE;
+    if (!dom) {
+
+        virErrorPtr lookup_error = virGetLastError();
+        if (!lookup_error || lookup_error->code != VIR_ERR_NO_DOMAIN) {
+            _rollback_refuse(task, g_strdup_printf("VM lookup failed: %s. Disk was not changed.", virGetLastErrorMessage()), NULL, NULL, conn);
+            return;
+        }
+    }
 
     if (dom) {                                     
                                                             
         int state = 0, reason = 0;
-        virDomainGetState(dom, &state, &reason, 0);
                                                           
-        was_running = (state == VIR_DOMAIN_RUNNING ||
-                       state == VIR_DOMAIN_PAUSED);
+        if (virDomainGetState(dom, &state, &reason, 0) != 0) {
+            _rollback_refuse(task, g_strdup_printf("VM state query failed: %s. Disk was not changed.", virGetLastErrorMessage()), NULL, dom, conn);
+            return;
+        }
+        was_running = pcv_vm_start_info_active(state);
 
         if (was_running) {
             PCV_LOG_INFO(SNAP_LOG_DOM,
@@ -568,19 +589,29 @@ _rollback_worker(GTask        *task,
             for (int i = 0; i < 50; i++) {                            
                 g_usleep(100 * 1000);            
                 virDomainGetState(dom, &state, &reason, 0);
-                if (state != VIR_DOMAIN_RUNNING &&
-                    state != VIR_DOMAIN_PAUSED) break;                      
+                if (!pcv_vm_start_info_active(state)) break;
             }
 
                                  
             virDomainGetState(dom, &state, &reason, 0);
-            if (state == VIR_DOMAIN_RUNNING ||
-                state == VIR_DOMAIN_PAUSED) {
+            if (pcv_vm_start_info_active(state)) {
                 PCV_LOG_WARN(SNAP_LOG_DOM,
                              "Rollback: graceful shutdown timeout — "
                              "force-destroying VM '%s'", d->vm_name);
                 virDomainDestroy(dom);
             }
+
+            if (virDomainGetState(dom, &state, &reason, 0) != 0 || pcv_vm_start_info_active(state)) {
+                d->was_running = TRUE;
+                _rollback_refuse(task, g_strdup_printf("could not confirm VM '%s' is shut off. Disk was not changed. (VM restart requested; see vm.start result)", d->vm_name), NULL, dom, conn);
+                return;
+            }
+        }
+        g_autofree gchar *saved = pcv_vm_managed_save_refusal(dom);
+        if (saved) {
+            d->was_running = was_running;
+            _rollback_refuse(task, g_strdup_printf("%s. Disk was not changed.", saved), NULL, dom, conn);
+            return;
         }
         virDomainFree(dom);
     }
@@ -593,9 +624,8 @@ _rollback_worker(GTask        *task,
                                       pcv_config_get_zvol_pool(), d->vm_name, d->snap_name);
     PCV_LOG_INFO(SNAP_LOG_DOM, "ZFS rollback: %s", dataset);
 
-    const gchar *zfs_argv[] = {"zfs", "rollback", "-r", dataset, NULL};
     gchar *stderr_buf = NULL;
-    gboolean zfs_ok = pcv_spawn_sync(zfs_argv, NULL, &stderr_buf, &err);
+    gboolean zfs_ok = pcv_zfs_rollback_locked(dataset, &stderr_buf, &err);
     g_free(dataset);
 
     if (!zfs_ok) {                                                      
@@ -717,20 +747,27 @@ _libvirt_rollback_worker(GTask        *task,
 
                                                                        
     int state = 0, reason = 0;
-    virDomainGetState(dom, &state, &reason, 0);
-    d->was_running = (state == VIR_DOMAIN_RUNNING || state == VIR_DOMAIN_PAUSED);
+    if (virDomainGetState(dom, &state, &reason, 0) != 0) {
+        _rollback_refuse(task, g_strdup_printf("VM state query failed: %s. Disk was not changed.", virGetLastErrorMessage()), snap, dom, conn);
+        return;
+    }
+    d->was_running = pcv_vm_start_info_active(state);
     if (d->was_running) {
         virDomainShutdown(dom);                                       
         for (int i = 0; i < 50; i++) {                                
             g_usleep(100 * 1000);
             virDomainGetState(dom, &state, &reason, 0);
-            if (state != VIR_DOMAIN_RUNNING && state != VIR_DOMAIN_PAUSED)
+            if (!pcv_vm_start_info_active(state))
                 break;
         }
                                                      
         virDomainGetState(dom, &state, &reason, 0);
-        if (state == VIR_DOMAIN_RUNNING || state == VIR_DOMAIN_PAUSED)
+        if (pcv_vm_start_info_active(state))
             virDomainDestroy(dom);
+        if (virDomainGetState(dom, &state, &reason, 0) != 0 || pcv_vm_start_info_active(state)) {
+            _rollback_refuse(task, g_strdup_printf("could not confirm VM '%s' is shut off. Disk was not changed.", d->vm_name), snap, dom, conn);
+            return;
+        }
     }
 
     int rc = virDomainRevertToSnapshot(snap, 0);                            
@@ -739,12 +776,12 @@ _libvirt_rollback_worker(GTask        *task,
     gchar *revert_err = rc == 0 ? NULL
                       : g_strdup(verr && verr->message ? verr->message : "Failed to rollback snapshot");
     virDomainSnapshotFree(snap);
+    g_autoptr(GError) nic_err = NULL;
+    gboolean nic_ok = rc != 0 || pcv_vpc_snapshot_reverted(conn, dom, &nic_err);
     virDomainFree(dom);
     virt_conn_pool_release(conn);
-    if (rc == 0) {
-        g_task_return_boolean(task, TRUE);
-        return;
-    }
+    if (rc == 0 && nic_ok) { g_task_return_boolean(task, TRUE); return; }
+    if (!nic_ok) { g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", nic_err->message); return; }
     g_task_return_new_error(task, G_IO_ERROR, G_IO_ERROR_FAILED, "%s", revert_err);
     g_free(revert_err);
 }
@@ -835,6 +872,7 @@ typedef struct {
     UdsServer *server;
     GSocketConnection *connection;
     GPtrArray *argv;                                                          
+    gchar    *create_target;
     gchar    *destroy_target;                                                                     
     gboolean  capture_stdout;
     gchar    *audit_method;
@@ -851,7 +889,7 @@ typedef struct {
 static void _snap_sync_ctx_free(gpointer p) {
     SnapSyncCtx *c = p;
     g_free(c->rpc_id); g_free(c->audit_method); g_free(c->audit_target);
-    g_free(c->stdout_buf); g_free(c->err_msg); g_free(c->destroy_target);
+    g_free(c->stdout_buf); g_free(c->err_msg); g_free(c->destroy_target); g_free(c->create_target);
     if (c->argv) g_ptr_array_unref(c->argv);
     if (c->server) g_object_unref(c->server);
     if (c->connection) g_object_unref(c->connection);
@@ -875,6 +913,7 @@ _snap_sync_worker(GTask *task, gpointer src __attribute__((unused)),
                                                             
     c->ok = c->destroy_target
         ? pcv_zfs_destroy_locked_short(NULL, c->destroy_target, &stderr_buf, &error)
+        : c->create_target ? pcv_zfs_snapshot_locked_short(c->create_target, &stderr_buf, &error)
         : pcv_spawn_sync((const gchar * const *)c->argv->pdata,
                          c->capture_stdout ? &c->stdout_buf : NULL,
                          &stderr_buf, &error);
@@ -1061,12 +1100,7 @@ void handle_vm_snapshot_create(JsonObject *params, const gchar *rpc_id,
     c->capture_stdout = FALSE;                            
     c->audit_method = g_strdup("vm.snapshot.create");
     c->audit_target = g_strdup_printf("%s:%s", vm_id, snap_name);
-    c->argv = _argv_new();
-                                                   
-    _argv_add(c->argv, "zfs"); _argv_add(c->argv, "snapshot");
-    gchar *ds = g_strdup_printf("%s/%s@%s", pcv_config_get_zvol_pool(), vm_id, snap_name);
-    _argv_add(c->argv, ds); g_free(ds);
-    _argv_finish(c->argv);
+    c->create_target = g_strdup_printf("%s/%s@%s", pcv_config_get_zvol_pool(), vm_id, snap_name);
 
     _snap_sync_dispatch(c);                      
 }
@@ -1390,9 +1424,12 @@ void handle_vm_snapshot_delete_all(JsonObject *params, const gchar *rpc_id,
 {
     VALIDATE_VM_ID_PARAM(params, rpc_id, server, connection);
     const gchar *vm_id = _get_param(params, "name", "vm_id");
-                                                             
-    const gchar *prefix = json_object_has_member(params, "prefix")
-        ? json_object_get_string_member(params, "prefix") : NULL;
+    const gchar *prefix = NULL;
+    if (!pcv_rpc_params_get_opt_string(params, "prefix", NULL, &prefix)) {
+        g_autofree gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "prefix must be a string");
+        pure_uds_server_send_response(server, connection, resp);
+        return;
+    }
     gint keep = json_object_has_member(params, "keep_recent")
         ? (gint)json_object_get_int_member(params, "keep_recent") : 0;
 

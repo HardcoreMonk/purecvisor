@@ -69,16 +69,10 @@ ATTACHMENT_A_IP=""
 ATTACHMENT_B_IP=""
 ATTACHMENT_A_MAC=""
 PUBLISH_ID=""
-SG_CREATED=0
-SG_BOUND=0
-SG_B_BOUND=0
 SOURCE_NS_CREATED=0
-VM_A_DEFINED=0
-VM_B_DEFINED=0
-VM_A_RUNNING=0
-VM_B_RUNNING=0
 PASS_COUNT=0
 CLEANUP_RUNNING=0
+OWNS_BASELINE=0
 AUDIT_BASE_ID=0
 
 log()  { printf '[VPC-LIVE] %s\n' "$*"; }
@@ -250,6 +244,42 @@ cleanup_mutation()
     rpc_mutation "$payload" >/dev/null 2>&1
 }
 
+nic_filter()
+{
+    virsh dumpxml ${3:-} "$1" | python3 -c '
+import sys, xml.etree.ElementTree as ET
+mac = sys.argv[1].lower()
+for nic in ET.fromstring(sys.stdin.read()).iter("interface"):
+    m = nic.find("mac")
+    if m is not None and m.get("address", "").lower() == mac:
+        refs = nic.findall("filterref")
+        print(" ".join("%s %s" % (r.get("filter"), ",".join("%s=%s" % (p.get("name"), p.get("value")) for p in r.findall("parameter"))) for r in refs) or "-")
+        break
+else:
+    print("no-nic")
+' "$2"
+}
+
+set_nic_filter()
+{
+    local file="$TMPDIR_LIVE/$1.refilter.xml"
+    virsh dumpxml --inactive "$1" | python3 -c '
+import sys, xml.etree.ElementTree as ET
+mac, new = sys.argv[1].lower(), sys.argv[2]
+ET.register_namespace("pcv", "urn:purecvisor:vpc")
+root = ET.fromstring(sys.stdin.read())
+for nic in root.iter("interface"):
+    m = nic.find("mac")
+    if m is not None and m.get("address", "").lower() == mac:
+        for ref in nic.findall("filterref"):
+            nic.remove(ref)
+        if new:
+            nic.append(ET.fromstring(new))
+sys.stdout.write(ET.tostring(root, encoding="unicode"))
+' "$2" "$3" >"$file"
+    virsh define "$file" >/dev/null
+}
+
 guest_run()
 {
     local vm="$1"
@@ -286,10 +316,43 @@ wait_guest()
     return 1
 }
 
+list_rows()
+{
+    local reply
+    reply="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"$1\",\"params\":$2,\"id\":\"cleanup-list\"}" 2>/dev/null)" || return 1
+    printf '%s' "$reply" | python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin)["result"]
+except (ValueError, KeyError, TypeError):
+    sys.exit(1)
+if not isinstance(items, list):
+    sys.exit(1)
+for item in items:
+    if isinstance(item, dict) and item.get("id"):
+        print("%s\t%s" % (item["id"], item.get("vm_name") or "-"))
+' 2>/dev/null
+}
+
+sg_present()
+{
+    local reply
+    reply="$(rpc '{"jsonrpc":"2.0","method":"security_group.list","params":{},"id":"cleanup-sg-list"}' 2>/dev/null)" || return 2
+    printf '%s' "$reply" | python3 -c '
+import json, sys
+try:
+    items = json.load(sys.stdin)["result"]
+    names = [item["name"] for item in items]
+except (ValueError, KeyError, TypeError):
+    sys.exit(2)
+sys.exit(0 if sys.argv[1] in names else 1)
+' "$SG_NAME" 2>/dev/null
+}
+
 cleanup()
 {
     local exit_code=$?
-    local leftover_list
+    local rows vpc_rows vpc_ids="" vpc_id row_id row_vm vm sg_state
     local undefine_vm_a=1
     local undefine_vm_b=1
     [[ "$CLEANUP_RUNNING" -eq 0 ]] || return
@@ -297,97 +360,78 @@ cleanup()
     set +e
     log "임시 Local VPC 자원 정리 시작"
 
-    [[ "$VM_A_RUNNING" -eq 1 ]] && virsh destroy "$VM_A" >/dev/null 2>&1
-    [[ "$VM_B_RUNNING" -eq 1 ]] && virsh destroy "$VM_B" >/dev/null 2>&1
-    VM_A_RUNNING=0
-    VM_B_RUNNING=0
 
-    if [[ -n "$PUBLISH_ID" ]]; then
-        cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.service.unpublish\",\"params\":{\"tenant\":\"$TENANT\",\"publish_id\":\"$PUBLISH_ID\"},\"id\":\"cleanup-publish\"}" \
-            || exit_code=1
-    fi
-    PUBLISH_ID=""
 
-    if [[ "$SG_BOUND" -eq 1 ]]; then
-        rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.detach\",\"params\":{\"vm\":\"$VM_A\",\"name\":\"$SG_NAME\"},\"id\":\"cleanup-sg-detach\"}" >/dev/null 2>&1
-    fi
-    SG_BOUND=0
-    if [[ "$SG_B_BOUND" -eq 1 ]]; then
-        rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.detach\",\"params\":{\"vm\":\"$VM_B\",\"name\":\"$SG_NAME\"},\"id\":\"cleanup-sg-detach-b\"}" >/dev/null 2>&1
-    fi
-    SG_B_BOUND=0
 
-    if [[ -n "$ATTACHMENT_A_ID" ]]; then
-        if ! cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.attachment.delete\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_A_ID\"},\"id\":\"cleanup-attachment-a\"}"; then
-            log "attachment A cleanup 실패 — 재시도용 VM 정의를 보존한다" >&2
-            undefine_vm_a=0
+    if [[ "$OWNS_BASELINE" -eq 1 ]]; then
+        wait_ready || { log "cleanup: 데몬 RPC가 응답하지 않는다" >&2; exit_code=1; }
+        for vm in "$VM_A" "$VM_B"; do
+            virsh destroy "$vm" >/dev/null 2>&1
+        done
+
+        if vpc_rows="$(list_rows vpc.list "{\"tenant\":\"$TENANT\"}")"; then
+            vpc_ids="$(printf '%s\n' "$vpc_rows" | cut -f1)"
+        else
+            log "cleanup: VPC 목록을 읽지 못했다" >&2
+            exit_code=1
+        fi
+
+        for vpc_id in $vpc_ids; do
+            rows="$(list_rows vpc.service.list "{\"tenant\":\"$TENANT\",\"vpc_id\":\"$vpc_id\"}")" \
+                || { log "cleanup: publish 목록을 읽지 못했다: $vpc_id" >&2; exit_code=1; continue; }
+            while IFS=$'\t' read -r row_id row_vm; do
+                [[ -n "$row_id" ]] || continue
+                cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.service.unpublish\",\"params\":{\"tenant\":\"$TENANT\",\"publish_id\":\"$row_id\"},\"id\":\"cleanup-publish\"}" \
+                    || { log "cleanup: publish 해제 실패: $row_id" >&2; exit_code=1; }
+            done <<<"$rows"
+        done
+
+        for vm in "$VM_A" "$VM_B"; do
+            rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.detach\",\"params\":{\"vm\":\"$vm\",\"name\":\"$SG_NAME\"},\"id\":\"cleanup-sg-detach\"}" >/dev/null 2>&1
+        done
+
+        for vpc_id in $vpc_ids; do
+            rows="$(list_rows vpc.attachment.list "{\"tenant\":\"$TENANT\",\"vpc_id\":\"$vpc_id\"}")" \
+                || { log "cleanup: attachment 목록을 읽지 못했다: $vpc_id" >&2; undefine_vm_a=0; undefine_vm_b=0; exit_code=1; continue; }
+            while IFS=$'\t' read -r row_id row_vm; do
+                [[ -n "$row_id" ]] || continue
+                cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.attachment.delete\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$row_id\"},\"id\":\"cleanup-attachment\"}" && continue
+                log "cleanup: attachment 삭제 실패 — 재시도용 VM 정의를 보존한다: $row_id ($row_vm)" >&2
+                [[ "$row_vm" == "$VM_A" ]] && undefine_vm_a=0
+                [[ "$row_vm" == "$VM_B" ]] && undefine_vm_b=0
+                exit_code=1
+            done <<<"$rows"
+        done
+
+        if [[ "$undefine_vm_a" -eq 1 ]] && virsh dominfo "$VM_A" >/dev/null 2>&1; then
+            virsh undefine "$VM_A" --nvram >/dev/null 2>&1 || virsh undefine "$VM_A" >/dev/null 2>&1 || exit_code=1
+        fi
+        if [[ "$undefine_vm_b" -eq 1 ]] && virsh dominfo "$VM_B" >/dev/null 2>&1; then
+            virsh undefine "$VM_B" --nvram >/dev/null 2>&1 || virsh undefine "$VM_B" >/dev/null 2>&1 || exit_code=1
+        fi
+
+        for vpc_id in $vpc_ids; do
+            rows="$(list_rows vpc.subnet.list "{\"tenant\":\"$TENANT\",\"vpc_id\":\"$vpc_id\"}")" \
+                || { log "cleanup: subnet 목록을 읽지 못했다: $vpc_id" >&2; exit_code=1; continue; }
+            while IFS=$'\t' read -r row_id row_vm; do
+                [[ -n "$row_id" ]] || continue
+                cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.subnet.delete\",\"params\":{\"tenant\":\"$TENANT\",\"subnet_id\":\"$row_id\"},\"id\":\"cleanup-subnet\"}" \
+                    || { log "cleanup: subnet 삭제 실패: $row_id" >&2; exit_code=1; }
+            done <<<"$rows"
+            cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.delete\",\"params\":{\"tenant\":\"$TENANT\",\"vpc_id\":\"$vpc_id\"},\"id\":\"cleanup-vpc\"}" \
+                || { log "cleanup: VPC 삭제 실패: $vpc_id" >&2; exit_code=1; }
+        done
+
+        sg_present; sg_state=$?
+        if [[ "$sg_state" -eq 0 ]]; then
+            rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.delete\",\"params\":{\"name\":\"$SG_NAME\"},\"id\":\"cleanup-sg\"}" >/dev/null 2>&1
+            sg_present; sg_state=$?
+        fi
+        if [[ "$sg_state" -ne 1 ]]; then
+            log "cleanup 불완전: Security Group $SG_NAME 의 삭제를 확인하지 못했다" >&2
             exit_code=1
         fi
     fi
-    if [[ -n "$ATTACHMENT_B_ID" ]]; then
-        if ! cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.attachment.delete\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_B_ID\"},\"id\":\"cleanup-attachment-b\"}"; then
-            log "attachment B cleanup 실패 — 재시도용 VM 정의를 보존한다" >&2
-            undefine_vm_b=0
-            exit_code=1
-        fi
-    fi
-    ATTACHMENT_A_ID=""
-    ATTACHMENT_B_ID=""
-
-    if [[ "$VM_A_DEFINED" -eq 1 && "$undefine_vm_a" -eq 1 ]]; then
-        virsh undefine "$VM_A" --nvram >/dev/null 2>&1
-        virsh undefine "$VM_A" >/dev/null 2>&1
-        VM_A_DEFINED=0
-    fi
-    if [[ "$VM_B_DEFINED" -eq 1 && "$undefine_vm_b" -eq 1 ]]; then
-        virsh undefine "$VM_B" --nvram >/dev/null 2>&1
-        virsh undefine "$VM_B" >/dev/null 2>&1
-        VM_B_DEFINED=0
-    fi
-
-    for subnet_id in "$SUBNET_A1_ID" "$SUBNET_A2_ID" "$SUBNET_B_ID" "$SUBNET_ISOLATED_ID"; do
-        [[ -n "$subnet_id" ]] || continue
-        cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.subnet.delete\",\"params\":{\"tenant\":\"$TENANT\",\"subnet_id\":\"$subnet_id\"},\"id\":\"cleanup-subnet\"}" \
-            || exit_code=1
-    done
-                                                               
-    for vpc_id in "$VPC_A_ID" "$VPC_B_ID" "$VPC_ISOLATED_ID"; do
-        [[ -n "$vpc_id" ]] || continue
-        leftover_list="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.subnet.list\",\"params\":{\"tenant\":\"$TENANT\",\"vpc_id\":\"$vpc_id\"},\"id\":\"cleanup-subnet-list\"}" 2>/dev/null)"
-        while IFS= read -r subnet_id; do
-            [[ -n "$subnet_id" ]] || continue
-            log "추적하지 않은 남은 subnet 정리: $subnet_id" >&2
-            cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.subnet.delete\",\"params\":{\"tenant\":\"$TENANT\",\"subnet_id\":\"$subnet_id\"},\"id\":\"cleanup-subnet-leftover\"}" \
-                || exit_code=1
-        done < <(printf '%s' "$leftover_list" | python3 -c '
-import json, sys
-try:
-    items = json.load(sys.stdin).get("result") or []
-except ValueError:
-    items = []
-for item in items:
-    if isinstance(item, dict) and item.get("id"):
-        print(item["id"])
-' 2>/dev/null)
-    done
-    SUBNET_A1_ID=""
-    SUBNET_A2_ID=""
-    SUBNET_B_ID=""
-    SUBNET_ISOLATED_ID=""
-
-    for vpc_id in "$VPC_A_ID" "$VPC_B_ID" "$VPC_ISOLATED_ID"; do
-        [[ -n "$vpc_id" ]] || continue
-        cleanup_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.delete\",\"params\":{\"tenant\":\"$TENANT\",\"vpc_id\":\"$vpc_id\"},\"id\":\"cleanup-vpc\"}" \
-            || exit_code=1
-    done
-    VPC_A_ID=""
-    VPC_B_ID=""
-    VPC_ISOLATED_ID=""
-
-    if [[ "$SG_CREATED" -eq 1 ]]; then
-        rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.delete\",\"params\":{\"name\":\"$SG_NAME\"},\"id\":\"cleanup-sg\"}" >/dev/null 2>&1
-    fi
-    SG_CREATED=0
 
     if [[ "$HOST_OVERLAP_CREATED" -eq 1 ]]; then
         ip link delete "$HOST_OVERLAP_DEV" >/dev/null 2>&1
@@ -438,6 +482,7 @@ done
 [[ "$(file -b /usr/bin/busybox)" == *"statically linked"* ]] \
     || die "/usr/bin/busybox가 정적 실행 파일이 아니다"
 
+/usr/bin/busybox --list | grep -x httpd >/dev/null || die "/usr/bin/busybox에 httpd applet 이 없다"
                                                       
 HOST_DEFAULT_DEV="$(ip -4 route show default | awk '{for (i = 1; i < NF; i++) if ($i == "dev") {print $(i + 1); exit}}')"
 [[ -n "$HOST_DEFAULT_DEV" ]] || die "호스트 기본 경로 장치를 알 수 없다"
@@ -468,6 +513,7 @@ ip link show "$SOURCE_VETH_HOST" >/dev/null 2>&1 \
 rpc '{"jsonrpc":"2.0","method":"security_group.list","params":{},"id":"sg-base"}' \
     | jq -e --arg name "$SG_NAME" '.result | all(.name != $name)' >/dev/null \
     || die "임시 Security Group 이름이 이미 존재한다: $SG_NAME"
+OWNS_BASELINE=1
 pass "빈 VPC 기준선과 임시 이름 충돌 없음"
 
 mkdir -p /var/lib/libvirt/boot
@@ -475,7 +521,7 @@ TMPDIR_LIVE="$(mktemp -d /var/lib/libvirt/boot/pcv-vpc-live.XXXXXX)"
 chmod 0755 "$TMPDIR_LIVE"
 mkdir -p "$TMPDIR_LIVE/rootfs"/{bin,dev,etc/udhcpc,proc,sys,run,tmp}
 cp /usr/bin/busybox "$TMPDIR_LIVE/rootfs/bin/busybox"
-for applet in sh mount ip udhcpc nc sleep poweroff grep; do
+for applet in sh mount ip udhcpc nc httpd sleep poweroff grep; do
     ln -s busybox "$TMPDIR_LIVE/rootfs/bin/$applet"
 done
 
@@ -504,7 +550,8 @@ cat >"$TMPDIR_LIVE/rootfs/init" <<'GUEST_INIT'
 /bin/ip link set eth0 up
 /bin/udhcpc -i eth0 -n -q -t 20 -T 1
 /bin/nc -ll -p 10022 -e /bin/sh &
-/bin/nc -ll -p 8080 -e /bin/reply &
+
+/bin/httpd -f -p 8080 -h /www &
 echo "pcv-vpc-live guest ready"
 
 pcv_last=0
@@ -514,12 +561,9 @@ while IFS= read -r pcv_line; do
     (exit "$pcv_last"); eval "$pcv_line"; pcv_last=$?
 done
 GUEST_INIT
-cat >"$TMPDIR_LIVE/rootfs/bin/reply" <<'GUEST_REPLY'
-#!/bin/sh
-echo published
-GUEST_REPLY
+mkdir -p "$TMPDIR_LIVE/rootfs/www"
+echo published >"$TMPDIR_LIVE/rootfs/www/index.html"
 chmod 0755 "$TMPDIR_LIVE/rootfs/init"
-chmod 0755 "$TMPDIR_LIVE/rootfs/bin/reply"
 chmod 0755 "$TMPDIR_LIVE/rootfs/etc/udhcpc/default.script"
 INITRAMFS="$TMPDIR_LIVE/pcv-vpc-live-initramfs.gz"
 (cd "$TMPDIR_LIVE/rootfs" && find . -print0 | cpio --null -ov --format=newc 2>/dev/null) \
@@ -569,9 +613,7 @@ EOF
 }
 
 define_guest "$VM_A"
-VM_A_DEFINED=1
 define_guest "$VM_B"
-VM_B_DEFINED=1
 pass "독립 initramfs 임시 VM 두 대 정의"
 
 create_vpc()
@@ -669,6 +711,11 @@ grep -Fq "dhcp-host=$ATTACHMENT_A_MAC,$ATTACHMENT_A_IP,infinite" \
 pass "attachment DB, inactive libvirt NIC/metadata, dnsmasq static lease 일치"
 
 
+[[ "$(nic_filter "$VM_A" "$ATTACHMENT_A_MAC" --inactive)" == "clean-traffic IP=$ATTACHMENT_A_IP" ]] \
+    || die "VM A persistent NIC 의 필터 선언이 다르다: $(nic_filter "$VM_A" "$ATTACHMENT_A_MAC" --inactive)"
+[[ "$(nic_filter "$VM_B" "$ATTACHMENT_B_MAC" --inactive)" == "clean-traffic IP=$ATTACHMENT_B_IP" ]] \
+    || die "VM B persistent NIC 의 필터 선언이 다르다"
+pass "attach 한 NIC 의 persistent 정의에 포트 결속 필터 선언"
 
 
 SUBNET_GUARD_BEFORE="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.get\",\"params\":{\"tenant\":\"$TENANT\",\"vpc_id\":\"$VPC_A_ID\"},\"id\":\"subnet-guard-before\"}")"
@@ -694,9 +741,7 @@ pgrep -a -x dnsmasq | grep -Fq "dnsmasq-$BRIDGE_A1.conf" \
 pass "attachment 보유 subnet 삭제는 state/revision/bridge/DHCP 무변경으로 거부"
 
 virsh start "$VM_A" >/dev/null
-VM_A_RUNNING=1
 virsh start "$VM_B" >/dev/null
-VM_B_RUNNING=1
 wait_guest "$VM_A" "$ATTACHMENT_A_IP" || die "VM A guest shell/DHCP가 준비되지 않았다"
 wait_guest "$VM_B" "$ATTACHMENT_B_IP" || die "VM B guest shell/DHCP가 준비되지 않았다"
 
@@ -708,6 +753,9 @@ guest_run "$VM_A" "ip -4 addr show dev eth0 | grep -q 'inet $ATTACHMENT_A_IP/24'
 guest_run "$VM_B" "ip -4 addr show dev eth0 | grep -q 'inet $ATTACHMENT_B_IP/24'" \
     >/dev/null || die "VM B가 static DHCP 주소를 받지 못했다"
 pass "정지 VM persistent attach 뒤 부팅과 DHCP reservation 일치"
+[[ "$(nic_filter "$VM_A" "$ATTACHMENT_A_MAC")" == "clean-traffic IP=$ATTACHMENT_A_IP" ]] \
+    || die "VM A 실행 정의에 필터 선언이 없다"
+pass "실행 VM 의 live 정의에도 필터 선언"
 
 ip netns add "$SOURCE_NS"
 SOURCE_NS_CREATED=1
@@ -725,14 +773,56 @@ guest_run "$VM_A" "ping -c 2 -W 1 $ATTACHMENT_B_IP" >/dev/null \
     || die "같은 VPC의 서로 다른 subnet 간 L3 통신이 실패했다"
 pass "같은 VPC의 서로 다른 subnet 간 L3 통신 허용"
 
+REATTACH_LEASES="/run/purecvisor/network/dnsmasq-$BRIDGE_A2.leases"
+REATTACH_OLD_IP="$ATTACHMENT_B_IP"
+REATTACH_OLD_MAC="$ATTACHMENT_B_MAC"
 virsh destroy "$VM_B" >/dev/null
-VM_B_RUNNING=0
+grep -Fqi " $REATTACH_OLD_MAC $REATTACH_OLD_IP " "$REATTACH_LEASES" \
+    || die "재attach 전제 불성립: 꺼진 VM B의 임대가 임대 파일에 없다"
+rpc_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.attachment.delete\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_B_ID\"},\"id\":\"reattach-b-delete\"}" >/dev/null
+ATTACHMENT_B_ID=""
+IFS=$'\t' read -r ATTACHMENT_B_ID ATTACHMENT_B_IP ATTACHMENT_B_MAC \
+    < <(create_attachment "$SUBNET_A2_ID" "$VM_B")
+[[ "$ATTACHMENT_B_IP" == "$REATTACH_OLD_IP" && "$ATTACHMENT_B_MAC" != "$REATTACH_OLD_MAC" ]] \
+    || die "재attach 전제 불성립: 같은 IP·새 MAC이 아니다: $ATTACHMENT_B_IP $ATTACHMENT_B_MAC"
+virsh start "$VM_B" >/dev/null
+wait_guest "$VM_B" "$ATTACHMENT_B_IP" || die "재attach한 VM B가 고정 주소를 받지 못했다"
+if grep -Fqi " $REATTACH_OLD_MAC " "$REATTACH_LEASES"; then
+    die "재attach 뒤에도 옛 MAC의 임대가 남아 있다"
+fi
+pass "같은 subnet 재attach(같은 IP·새 MAC) 뒤 고정 주소 수신"
+
+virsh destroy "$VM_B" >/dev/null
+set_nic_filter "$VM_B" "$ATTACHMENT_B_MAC" ""
+[[ "$(nic_filter "$VM_B" "$ATTACHMENT_B_MAC" --inactive)" == "-" ]] || die "시험 전제: 필터 선언을 지우지 못했다"
+rpc_mutation '{"jsonrpc":"2.0","method":"vpc.reconcile","params":{},"id":"filter-restore"}' >/dev/null
+[[ "$(nic_filter "$VM_B" "$ATTACHMENT_B_MAC" --inactive)" == "clean-traffic IP=$ATTACHMENT_B_IP" ]] \
+    || die "reconcile 이 필터 선언을 되살리지 않았다"
+pass "필터 없는 persistent 정의를 reconcile 이 되살린다"
+
+set_nic_filter "$VM_B" "$ATTACHMENT_B_MAC" "<filterref filter='no-mac-spoofing'/>"
+FOREIGN_REPLY="$(rpc '{"jsonrpc":"2.0","method":"vpc.reconcile","params":{},"id":"filter-foreign"}')"
+FOREIGN_JOB="$(wait_job "$(field "$FOREIGN_REPLY" result.job_id)" 2>&1 || true)"
+[[ "$FOREIGN_JOB" == *'"status":"failed"'* ]] || die "다른 필터인데 reconcile 이 실패하지 않았다: $FOREIGN_JOB"
+[[ "$(nic_filter "$VM_B" "$ATTACHMENT_B_MAC" --inactive)" == "no-mac-spoofing " ]] || die "다른 필터 선언을 덮어썼다"
+assert_field "$(rpc '{"jsonrpc":"2.0","method":"vpc.status","params":{},"id":"foreign-status"}')" \
+    result.healthy false "다른 필터 선언이 있는 동안의 VPC 상태"
+set_nic_filter "$VM_B" "$ATTACHMENT_B_MAC" ""
+rpc_mutation '{"jsonrpc":"2.0","method":"vpc.reconcile","params":{},"id":"filter-recover"}' >/dev/null
+assert_field "$(rpc '{"jsonrpc":"2.0","method":"vpc.status","params":{},"id":"recovered-status"}')" \
+    result.healthy true "선언을 지우고 reconcile 한 뒤의 VPC 상태"
+virsh start "$VM_B" >/dev/null
+wait_guest "$VM_B" "$ATTACHMENT_B_IP" || die "격리에서 돌아온 VM B가 준비되지 않았다"
+[[ "$(nic_filter "$VM_B" "$ATTACHMENT_B_MAC")" == "clean-traffic IP=$ATTACHMENT_B_IP" ]] \
+    || die "reconcile 이 더한 선언이 VM B 의 실행 정의에 없다: $(nic_filter "$VM_B" "$ATTACHMENT_B_MAC")"
+pass "다른 필터는 덮어쓰지 않고 격리, 선언을 지운 뒤 reconcile 로 복구"
+
+virsh destroy "$VM_B" >/dev/null
 rpc_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.attachment.delete\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_B_ID\"},\"id\":\"move-b-delete\"}" >/dev/null
 ATTACHMENT_B_ID=""
 IFS=$'\t' read -r ATTACHMENT_B_ID ATTACHMENT_B_IP ATTACHMENT_B_MAC \
     < <(create_attachment "$SUBNET_B_ID" "$VM_B")
 virsh start "$VM_B" >/dev/null
-VM_B_RUNNING=1
 wait_guest "$VM_B" "$ATTACHMENT_B_IP" || die "VPC B로 이동한 VM B가 준비되지 않았다"
 
 guest_run "$VM_A" "ping -c 2 -W 1 $SOURCE_NS_IP" >/dev/null \
@@ -756,18 +846,16 @@ pass "관리 MAC/IP pair 외 IPv4 source spoof drop"
 
 SG_CREATE="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.create\",\"params\":{\"name\":\"$SG_NAME\",\"description\":\"Local VPC live gate\"},\"id\":\"sg-create\"}")"
 assert_field "$SG_CREATE" result true "Security Group 생성"
-SG_CREATED=1
 SG_RULE="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"security_group.rule.add\",\"params\":{\"name\":\"$SG_NAME\",\"direction\":\"ingress\",\"protocol\":\"tcp\",\"port\":$TARGET_PORT,\"source\":\"$SOURCE_PREFIX\"},\"id\":\"sg-rule\"}")"
 assert_field "$SG_RULE" result true "Security Group ingress 규칙"
 SG_ATTACH="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.security_group.set\",\"params\":{\"vm\":\"$VM_A\",\"security_group\":\"$SG_NAME\"},\"id\":\"sg-attach\"}")"
 assert_field "$SG_ATTACH" result true "Security Group attachment"
-SG_BOUND=1
 
 PUBLISH_JOB="$(rpc_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.service.publish\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_A_ID\",\"protocol\":\"tcp\",\"listen_address\":\"$SOURCE_HOST_IP\",\"listen_port\":$PUBLISH_PORT,\"target_port\":$TARGET_PORT,\"allowed_sources\":[\"$SOURCE_NS_IP/32\"]},\"id\":\"publish\"}")"
 PUBLISH_RESULT="$(job_result "$PUBLISH_JOB")"
 PUBLISH_ID="$(field "$PUBLISH_RESULT" id)"
 
-PUBLISHED_REPLY="$(ip netns exec "$SOURCE_NS" sh -c "printf x | nc -w 3 $SOURCE_HOST_IP $PUBLISH_PORT" 2>/dev/null || true)"
+PUBLISHED_REPLY="$(ip netns exec "$SOURCE_NS" sh -c "printf 'GET / HTTP/1.0\r\n\r\n' | nc -w 3 $SOURCE_HOST_IP $PUBLISH_PORT" 2>/dev/null || true)"
 [[ "$PUBLISHED_REPLY" == *"published"* ]] \
     || die "허용 source의 Service Publish가 target에 도달하지 않았다"
 if ip netns exec "$SOURCE_NS" nc -s "$SOURCE_DENIED_IP" -w 2 \
@@ -781,20 +869,17 @@ fi
 pass "Service Publish 허용 source 성공, 미허용 source·미게시 port 차단"
 
 virsh destroy "$VM_B" >/dev/null
-VM_B_RUNNING=0
 rpc_mutation "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.attachment.delete\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_B_ID\"},\"id\":\"isolated-move-delete\"}" >/dev/null
 ATTACHMENT_B_ID=""
 IFS=$'\t' read -r ATTACHMENT_B_ID ATTACHMENT_B_IP ATTACHMENT_B_MAC \
     < <(create_attachment "$SUBNET_ISOLATED_ID" "$VM_B")
 virsh start "$VM_B" >/dev/null
-VM_B_RUNNING=1
 wait_guest "$VM_B" "$ATTACHMENT_B_IP" || die "isolated VPC의 VM B가 준비되지 않았다"
 if guest_run "$VM_B" "ping -c 1 -W 1 $SOURCE_NS_IP" >/dev/null; then
     die "isolated VPC outbound가 통과했다"
 fi
 SG_ATTACH_B="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.security_group.set\",\"params\":{\"vm\":\"$VM_B\",\"security_group\":\"$SG_NAME\"},\"id\":\"sg-attach-b\"}")"
 assert_field "$SG_ATTACH_B" result true "isolated VM Security Group attachment"
-SG_B_BOUND=1
 ISOLATED_PUBLISH="$(rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vpc.service.publish\",\"params\":{\"tenant\":\"$TENANT\",\"attachment_id\":\"$ATTACHMENT_B_ID\",\"protocol\":\"tcp\",\"listen_address\":\"$SOURCE_HOST_IP\",\"listen_port\":$((PUBLISH_PORT + 2)),\"target_port\":$TARGET_PORT,\"allowed_sources\":[\"$SOURCE_NS_IP/32\"]},\"id\":\"isolated-publish\"}")"
 ISOLATED_JOB="$(wait_job "$(field "$ISOLATED_PUBLISH" result.job_id)" 2>&1 || true)"
 [[ "$ISOLATED_JOB" == *'"status":"failed"'* ]] \

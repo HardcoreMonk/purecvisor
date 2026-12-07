@@ -403,6 +403,14 @@ void handle_vm_create(PureCVisorDispatcher *self, JsonObject *params,
 
     const gchar *name = json_object_get_string_member(params, "name");
 
+    if (pcv_validate_vm_name(name) && name[0] == '-') {
+        gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
+            "VM name must not start with '-'");
+        pure_uds_server_send_response(server, connection, err);
+        g_free(err);
+        return;
+    }
+
                                                                                    
     if (pcv_validate_vm_name(name) && !pcv_validate_new_vm_name(name)) {
         gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,

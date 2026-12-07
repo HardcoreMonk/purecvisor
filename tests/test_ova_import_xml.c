@@ -47,6 +47,46 @@ assert_prop(xmlNodePtr node, const gchar *name, const gchar *expected)
     xmlFree(value);
 }
 
+extern gchar *pcv_vm_xml_with_owner_metadata(const gchar *xml, const gchar *owner);
+
+static void
+test_ova_import_owner_metadata(void)
+{
+    static const gchar *with_meta =
+        "<domain type='kvm'><name>imported</name>"
+        "<metadata><libosinfo:libosinfo xmlns:libosinfo='http://libosinfo.org/xmlns/libvirt/domain/1.0'/></metadata>"
+        "<devices><disk type='file' device='disk'><source file='/dev/zvol/old'/>"
+        "<target dev='vda' bus='virtio'/></disk></devices></domain>";
+    const gchar *bases[] = {with_meta, BASE_XML};
+    const gchar *owner = "a<b>&'\"c";
+    for (guint i = 0; i < G_N_ELEMENTS(bases); i++) {
+        g_autoptr(GError) error = NULL;
+        g_autofree gchar *normalized = pcv_ova_import_normalize_domain_xml(
+            bases[i], "/dev/zvol/pcvpool/vms/imported", TRUE, "raw", &error);
+        g_assert_no_error(error);
+        g_autofree gchar *unowned = pcv_vm_xml_with_owner_metadata(normalized, NULL);
+        g_assert_cmpstr(unowned, ==, normalized);
+        g_autofree gchar *owned = pcv_vm_xml_with_owner_metadata(normalized, owner);
+        g_assert_nonnull(owned);
+        xmlDocPtr doc = xmlReadMemory(owned, (int)strlen(owned), NULL, NULL, 0);
+        g_assert_nonnull(doc);
+        xmlNodePtr root = xmlDocGetRootElement(doc);
+        guint blocks = 0;
+        for (xmlNodePtr child = root->children; child; child = child->next)
+            if (child->type == XML_ELEMENT_NODE && xmlStrEqual(child->name, BAD_CAST "metadata"))
+                blocks++;
+        g_assert_cmpuint(blocks, ==, 1);
+        xmlNodePtr metadata = find_child(root, "metadata");
+        xmlNodePtr node = find_child(metadata, "owner");
+        g_assert_nonnull(node);
+        xmlChar *value = xmlNodeGetContent(node);
+        g_assert_cmpstr((const gchar *)value, ==, owner);
+        xmlFree(value);
+        g_assert_true(i != 0 || find_child(metadata, "libosinfo") != NULL);
+        xmlFreeDoc(doc);
+    }
+}
+
 static void
 test_ova_import_zvol_block_raw(void)
 {
@@ -244,6 +284,7 @@ test_ova_import_xml_register(void)
 {
     g_test_add_func("/ova/import_xml/member_name", test_ova_member_name);
     g_test_add_func("/ova/import_xml/member_regular", test_ova_member_regular);
+    g_test_add_func("/ova/import_xml/owner_metadata", test_ova_import_owner_metadata);
     g_test_add_func("/ova/import_xml/zvol_block_raw", test_ova_import_zvol_block_raw);
     g_test_add_func("/ova/import_xml/qcow2_file", test_ova_import_qcow2_file);
     g_test_add_func("/ova/import_xml/invalid", test_ova_import_xml_rejects_invalid_input);

@@ -26,6 +26,8 @@
                                                                  
                                                            
    
+
+import re
 import sys
 from pathlib import Path
 
@@ -39,6 +41,7 @@ TARGET = ROOT / TARGET_REL
 CONFIG_KEY = "client_auth"
 TLS_DATABASE = "soup_server_set_tls_database"
 TLS_AUTH_MODE = "soup_server_set_tls_auth_mode"
+ALLOWED_AUTH_MODE = "want_require?G_TLS_AUTHENTICATION_REQUIRED:G_TLS_AUTHENTICATION_REQUESTED"
 
 
 def strip_comments(text: str) -> str:
@@ -108,6 +111,12 @@ def scan_text(text: str):
     if TLS_AUTH_MODE not in code:
         reasons.append(f"{TLS_AUTH_MODE}( 미호출 — 클라이언트 인증 모드"
                        " (REQUESTED/REQUIRED) 미설정 (클라이언트 인증서 미요구)")
+
+    for call in re.findall(re.escape(TLS_AUTH_MODE) + r"\s*\(([^;]*)\)\s*;", code):
+        if not re.sub(r"\s+", "", call).endswith("," + ALLOWED_AUTH_MODE):
+            reasons.append(f"{TLS_AUTH_MODE} 의 모드가 'want_require ? REQUIRED : REQUESTED' 가 아니다")
+    if "G_TLS_AUTHENTICATION_NONE" in code:
+        reasons.append("G_TLS_AUTHENTICATION_NONE 사용 — 클라이언트 인증서를 요구하지 않는다")
     return reasons
 
 

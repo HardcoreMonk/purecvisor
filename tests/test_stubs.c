@@ -33,9 +33,11 @@
                                                                                
    
 
+#include <libvirt/libvirt.h>
 #include <glib.h>
 #include <gio/gio.h>
 #include <json-glib/json-glib.h>
+#include <libsoup/soup.h>
 #include "api/uds_server.h"
 #include "modules/audit/pcv_audit_chain.h"
 #include "modules/daemons/telemetry.h"
@@ -69,9 +71,16 @@ gboolean pcv_cluster_check_zvol_fence(void) { return TRUE; }
                                                                     
                                                     
 gboolean
-pcv_vpc_bridge_is_managed(const gchar *bridge_name __attribute__((unused)))
+pcv_vpc_bridge_is_managed(const gchar *bridge_name)
 {
-    return FALSE;
+    return g_strcmp0(bridge_name, "pcvstestmanaged") == 0;
+}
+
+gboolean
+pcv_vpc_snapshot_reverted(virConnectPtr conn __attribute__((unused)), virDomainPtr dom __attribute__((unused)),
+                          GError **error __attribute__((unused)))
+{
+    return TRUE;
 }
 
                                                                                                       
@@ -118,10 +127,25 @@ void pcv_prom_flush(void) {}
                 
 static GMutex g_test_score_mu;
 static GHashTable *g_test_score_labels;                                           
-void pcv_prom_gauge_set_labels(const gchar *n, const gchar *l, double v __attribute__((unused)))
+static char g_test_vmch_state[64];
+void pcv_test_vmch_state_take(char *out, size_t size);
+void pcv_test_vmch_state_take(char *out, size_t size)
+{
+    g_mutex_lock(&g_test_score_mu);
+    g_strlcpy(out, g_test_vmch_state, size);
+    g_test_vmch_state[0] = '\0';
+    g_mutex_unlock(&g_test_score_mu);
+}
+void pcv_prom_gauge_set_labels(const gchar *n, const gchar *l, double v)
 {
                                                                               
                                                
+    if (g_strcmp0(n, "purecvisor_vm_config_history_store_state") == 0) {
+        g_mutex_lock(&g_test_score_mu);
+        if (v > 0) g_strlcpy(g_test_vmch_state, l ? l : "", sizeof g_test_vmch_state);
+        g_mutex_unlock(&g_test_score_mu);
+        return;
+    }
     if (g_strcmp0(n, "purecvisor_anomaly_score") != 0) return;
     g_mutex_lock(&g_test_score_mu);
     if (!g_test_score_labels)
@@ -477,6 +501,40 @@ void pcv_ws_close_subject(const gchar *username)
     g_test_ws_close_calls++;
 }
                                     
+JsonObject *pcv_rest_parse_body(SoupServerMessage *msg)
+{
+    SoupMessageBody *body = soup_server_message_get_request_body(msg);
+    if (!body || body->length == 0) return json_object_new();
+    JsonParser *parser = json_parser_new();
+    JsonObject *object = NULL;
+    if (json_parser_load_from_data(parser, body->data, (gssize)body->length, NULL) && JSON_NODE_HOLDS_OBJECT(json_parser_get_root(parser)))
+        object = json_object_ref(json_node_get_object(json_parser_get_root(parser)));
+    g_object_unref(parser);
+    return object;
+}
+
+static GString *g_test_vnc_closes;
+static void (*g_test_vnc_observer)(void);
+static void _test_vnc_close(gchar *entry)
+{
+    if (!g_test_vnc_closes) g_test_vnc_closes = g_string_new(NULL);
+    g_string_append(g_test_vnc_closes, entry);
+    g_free(entry);
+    if (g_test_vnc_observer) g_test_vnc_observer();
+}
+void pcv_ws_close_vnc_above_role(const gchar *username, gint kept_role)
+{ _test_vnc_close(g_strdup_printf("above:%s:%d;", username, kept_role)); }
+void pcv_ws_close_vnc_sessions(const gchar *username)
+{ _test_vnc_close(g_strdup_printf("sessions:%s;", username)); }
+void pcv_ws_close_vnc_token(const gchar *jti)
+{ _test_vnc_close(g_strdup_printf("token:%s;", jti)); }
+const gchar *pcv_test_vnc_closes(void) { return g_test_vnc_closes ? g_test_vnc_closes->str : ""; }
+void pcv_test_vnc_closes_reset(void (*observer)(void))
+{
+    if (g_test_vnc_closes) g_string_truncate(g_test_vnc_closes, 0);
+    g_test_vnc_observer = observer;
+}
+
 const gchar *pcv_test_ws_closed_subject(gint *calls)
 {
     if (calls) *calls = g_test_ws_close_calls;

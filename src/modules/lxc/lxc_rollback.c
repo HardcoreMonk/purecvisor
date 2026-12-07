@@ -21,6 +21,7 @@
 #include "modules/lxc/lxc_volume_mount.h"                                                         
 #include "api/drain.h"                                                                 
 #include "utils/pcv_spawn.h"
+#include "utils/pcv_zfs_exec.h"
 
                                                                              
 
@@ -46,9 +47,8 @@ _rb_residue_clear(const gchar *lxc_path, const gchar *name, GError **error)
 static gboolean
 _rb_zfs_rollback(const gchar *snapshot, GError **error)
 {
-    const gchar *argv[] = { "zfs", "rollback", "-r", snapshot, NULL };
     g_autofree gchar *err = NULL;
-    return pcv_spawn_sync(argv, NULL, &err, error);
+    return pcv_zfs_rollback_locked(snapshot, &err, error);
 }
 
                                                                     

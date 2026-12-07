@@ -1204,3 +1204,20 @@ pcv_jwt_identity_nonce(const gchar *token_or_bearer)
     g_object_unref(parser);
     return nonce;
 }
+
+gchar *
+pcv_jwt_token_id(const gchar *token_or_bearer)
+{
+    if (!token_or_bearer) return NULL;
+
+    JsonObject *obj    = NULL;
+    JsonParser *parser = _verify_core(token_or_bearer, &obj, NULL);
+    if (!parser) return NULL;
+
+    gchar *jti = NULL;
+    JsonNode *node = json_object_get_member(obj, "jti");
+    if (node && JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING)
+        jti = g_strdup(json_node_get_string(node));
+    g_object_unref(parser);
+    return jti;
+}

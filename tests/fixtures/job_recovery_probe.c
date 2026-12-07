@@ -14,6 +14,7 @@
 #include <stdlib.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <sys/stat.h>
 #include <unistd.h>
 #include <string.h>
 #include <stdatomic.h>
@@ -21,10 +22,15 @@
 static const gchar *mode;
 static _Atomic gboolean fault_active;
 static gboolean fast_retry, delivered;
+static sqlite3 *held_lock;
 static _Atomic gint64 fake_time;
 static _Atomic guint attempts;
 static _Atomic guint reconcile_binds;
 static guint heartbeats, deliveries;
+
+static gboolean forcing;
+static guint32 forced_value;
+static guint forced_left, forced_calls;
 static _Atomic guint io_active, io_peak;
 void _pcv_log(GLogLevelFlags level, const gchar *domain, const gchar *fmt, ...)
 { (void)level; (void)domain; (void)fmt; }
@@ -38,6 +44,14 @@ int __real_unlinkat(int fd, const char *name, int flags);
 int __real_sqlite3_bind_text(sqlite3_stmt *stmt, int index, const char *value, int length, void (*destroy)(void *));
 int __real_sqlite3_exec(sqlite3 *db, const char *sql, int (*cb)(void*,int,char**,char**), void *data, char **error);
 gint64 __real_g_get_monotonic_time(void);
+guint32 __real_g_random_int(void);
+guint32 __wrap_g_random_int(void)
+{
+    if (!forcing) return __real_g_random_int();
+    forced_calls++;
+    if (forced_left > 0) { forced_left--; return forced_value; }
+    return __real_g_random_int();
+}
 guint __real_g_timeout_add_seconds(guint seconds, GSourceFunc callback, gpointer data);
 
                                                              
@@ -53,6 +67,10 @@ ssize_t __wrap_write(int fd, const void *data, size_t size)
 int __wrap_fsync(int fd)
 {
     if (fault_active && g_str_equal(mode, "fsync-fail")) { errno = EIO; return -1; }
+
+    struct stat sync_target;
+    if (fault_active && g_str_equal(mode, "dirfsync-fail") &&
+        fstat(fd, &sync_target) == 0 && S_ISDIR(sync_target.st_mode)) { errno = EIO; return -1; }
     gboolean observe = fault_active && g_str_equal(mode, "burst");
     if (observe) {
         guint active = atomic_fetch_add(&io_active, 1) + 1;
@@ -181,6 +199,46 @@ int main(int argc, char **argv)
         JsonObject *row = pcv_job_get(pcv_job_id(current), NULL);
         g_assert_cmpstr(json_object_get_string_member(row, "status"), ==, "pending");
         json_object_unref(row); pcv_job_unref(current); puts("CURRENT_JOB_PENDING");
+    } else if (g_str_equal(mode, "admit-forced")) {
+
+        const gchar *force = g_getenv("PCV_PROBE_FORCE");
+        if (force) g_assert_cmpint(sscanf(force, "%x:%u", &forced_value, &forced_left), ==, 2);
+        forcing = TRUE;
+        PcvJobRef *ref = pcv_job_admit("probe", "collision", NULL, "probe.finish");
+        forcing = FALSE;
+        printf("RANDOM_CALLS %u\n", forced_calls);
+        if (ref) printf("ADMITTED %s %s\n", pcv_job_id(ref), pcv_job_generation(ref));
+        else puts("REJECTED");
+        pcv_job_unref(ref);
+    } else if (g_str_equal(mode, "stale-progress")) {
+        PcvJobRef *ref = pcv_job_admit("probe", "identity", NULL, "probe.finish");
+        g_assert_nonnull(ref);
+        printf("PROGRESS_CURRENT %d\n", pcv_job_progress(ref, 10, "worker running"));
+        sqlite3 *external = NULL;
+        g_assert_cmpint(sqlite3_open(argv[2], &external), ==, SQLITE_OK);
+        g_assert_cmpint(sqlite3_exec(external, "UPDATE jobs SET generation='22222222-2222-4222-8222-222222222222'",
+                                     NULL, NULL, NULL), ==, SQLITE_OK);
+        sqlite3_close(external);
+        printf("PROGRESS_STALE %d\n", pcv_job_progress(ref, 50, "stale worker"));
+        pcv_job_unref(ref);
+    } else if (g_str_equal(mode, "startup-locked-durable")) {
+
+        g_assert_null(pcv_job_admit("probe", "identity", NULL, "probe.finish"));
+        puts("STARTUP_WAIT"); fflush(stdout);
+        gint64 stop_at = __real_g_get_monotonic_time() + 20 * G_USEC_PER_SEC;
+        gboolean terminal = FALSE;
+        PcvJobRef *current = NULL;
+        while (!(terminal && current) && __real_g_get_monotonic_time() < stop_at) {
+            JsonArray *rows = pcv_job_list(10, NULL);
+            const gchar *status = json_object_get_string_member(json_array_get_object_element(rows, 0), "status");
+            terminal = terminal || g_str_equal(status, "completed") || g_str_equal(status, "interrupted");
+            json_array_unref(rows);
+            if (terminal) current = pcv_job_admit("probe", "current-process", NULL, "probe.finish");
+            if (!(terminal && current)) g_main_context_iteration(NULL, TRUE);
+        }
+        if (current) puts("ADMISSION_RESUMED");
+        dump();
+        pcv_job_unref(current);
     } else if (g_str_equal(mode, "startup-reconcile-bind")) {
         while (attempts < 32) g_main_context_iteration(NULL, TRUE);
         g_assert_null(pcv_job_admit("probe", "identity", NULL, "probe.finish"));
@@ -216,10 +274,11 @@ int main(int argc, char **argv)
                 dump(); pcv_job_unref(ref);
             } else {
                 g_assert_true(pcv_job_progress(ref, 10, "worker running"));
-                if (g_str_equal(mode, "cancel")) {
-                    g_assert_true(pcv_job_cancel(pcv_job_id(ref)));
-                    g_assert_false(pcv_job_progress(ref, 50, "late progress"));
-                    g_assert_false(pcv_job_set_result(pcv_job_id(ref), PCV_JOB_COMPLETED, NULL));
+                if (g_str_has_prefix(mode, "cancel")) {
+
+                    gboolean cancelled = pcv_job_cancel(pcv_job_id(ref));
+                    gboolean progressed = pcv_job_progress(ref, 50, "after cancel");
+                    printf("CANCEL %d PROGRESS %d\n", cancelled, progressed);
                 }
                 sqlite3 *external = NULL;
                 gboolean locked = g_str_equal(mode, "locked") || fast_retry;
@@ -231,9 +290,10 @@ int main(int argc, char **argv)
                 if (g_str_equal(mode, "crash-effect")) _exit(81);
                 gchar *oversize = g_str_equal(mode, "oversize") ? g_strnfill(65537, 'x') : NULL;
                 fault_active = TRUE;
-                pcv_job_finish_async(ref, g_str_equal(mode, "failure") ? PCV_JOB_FAILED : PCV_JOB_COMPLETED,
+                gboolean failing = g_str_equal(mode, "failure") || g_str_equal(mode, "cancel-failure");
+                pcv_job_finish_async(ref, failing ? PCV_JOB_FAILED : PCV_JOB_COMPLETED,
                     oversize ? oversize : "{\"effect\":1}",
-                    g_str_equal(mode, "failure") ? "backend failed\n\"quoted\" \\path" : NULL,
+                    failing ? "backend failed\n\"quoted\" \\path" : NULL,
                     finished, NULL, NULL);
                 g_free(oversize); pcv_job_unref(ref);
                 gint64 deadline = __real_g_get_monotonic_time() + 10 * G_USEC_PER_SEC;
@@ -249,8 +309,7 @@ int main(int argc, char **argv)
                     g_assert_cmpuint(attempts, ==, 32);
                     dump(); printf("RETRIES %u\n", attempts);
                 }
-                fault_active = FALSE;
-                if (external) { if (!fast_retry) sqlite3_exec(external, "ROLLBACK", NULL, NULL, NULL); sqlite3_close(external); }
+                held_lock = external;
                 printf("HEARTBEATS %u\n", heartbeats);
             }
         }
@@ -258,5 +317,8 @@ int main(int argc, char **argv)
     g_source_remove(pulse_id);
     while (pcv_drain_get_work() > 0) g_main_context_iteration(NULL, TRUE);
     pcv_job_queue_shutdown(); pcv_drain_shutdown();
+
+    fault_active = FALSE;
+    if (held_lock) { if (!fast_retry) sqlite3_exec(held_lock, "ROLLBACK", NULL, NULL, NULL); sqlite3_close(held_lock); }
     return 0;
 }

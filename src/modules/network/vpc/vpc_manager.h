@@ -23,6 +23,7 @@
 
 #include <glib.h>
 #include <json-glib/json-glib.h>
+#include <libvirt/libvirt.h>
 
 G_BEGIN_DECLS
 
@@ -38,6 +39,8 @@ G_BEGIN_DECLS
 gboolean pcv_vpc_init(const gchar *db_path, GError **error);
 void pcv_vpc_shutdown(void);
 gboolean pcv_vpc_reconcile(GError **error);
+
+gboolean pcv_vpc_snapshot_reverted(virConnectPtr conn, virDomainPtr dom, GError **error);
 gboolean pcv_vpc_bridge_is_managed(const gchar *bridge_name);
 gboolean pcv_vpc_mac_is_managed(const gchar *mac_address);
 gboolean pcv_vpc_vm_is_attached(const gchar *vm_identifier);

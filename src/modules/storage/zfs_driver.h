@@ -52,35 +52,6 @@ G_BEGIN_DECLS
                                                    
                                                        
                                                         
-                                                          
-                        
-                                                                           
-void purecvisor_zfs_snapshot_create_async(const gchar *pool_name,
-                                    const gchar *vm_name,
-                                    const gchar *snap_name,
-                                    GCancellable *cancellable,
-                                    GAsyncReadyCallback callback,
-                                    gpointer user_data);
-
-gboolean purecvisor_zfs_snapshot_create_finish(GAsyncResult *res, GError **error);
-
-                          
-void purecvisor_zfs_snapshot_rollback_async(const gchar *pool_name,
-                                      const gchar *vm_name,
-                                      const gchar *snap_name,
-                                      GCancellable *cancellable,
-                                      GAsyncReadyCallback callback,
-                                      gpointer user_data);
-
-                                       
-                                                                     
-                                                                
-                                                         
-                                                      
-                                                     
-                                                      
-                                      
-gboolean purecvisor_zfs_snapshot_rollback_finish(GAsyncResult *res, GError **error);
 
                                                             
                                                                     
@@ -344,18 +315,6 @@ JsonObject *purecvisor_zfs_pool_health_detail(const gchar *pool_name);
   
                              
    
-gboolean purecvisor_zfs_promote(const gchar *clone_name);
-
-                                                                               
-                                                                             
-                                                                               
-
-   
-                                       
-                                                  
-                    
-                                            
-  
                                     
                                               
                                     

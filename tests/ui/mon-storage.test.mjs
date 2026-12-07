@@ -87,7 +87,7 @@ async function boot(page) {
   }, { all: ALL, totalRam: TOTAL_RAM, diag: DIAG });
 }
 
-test('smoke: Datastore Usage card renders one row per node, ZFS lock panel shows empty-state', async () => {
+test('smoke: Datastore Usage card renders one row per node, no ZFS lock panel', async () => {
   await withPage(MODS, async page => {
     await boot(page);
     assert.ok(await page.$('#cb .hc'), 'storage cards must render (smoke)');
@@ -103,10 +103,8 @@ test('smoke: Datastore Usage card renders one row per node, ZFS lock panel shows
       { node: 'edge-warn', pct: '85.0%' },
       { node: 'edge-crit', pct: '95.0%' }
     ]);
-    assert.equal(
-      await page.$eval('#cb .empty-state-text', el => el.textContent.trim()),
-      'No ZFS inflight lock samples yet'
-    );
+
+    assert.doesNotMatch(await page.$eval('#cb', el => el.textContent), /inflight/i);
   }, {});
 });
 

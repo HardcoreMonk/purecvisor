@@ -11,6 +11,7 @@
 import os
 from pathlib import Path
 import re
+import resource
 import shlex
 import subprocess
 import sys
@@ -20,6 +21,17 @@ import unittest
 ROOT = Path(__file__).resolve().parents[1]
 MODES = ("private-forward", "default-forward", "tcp-eof", "tcp-hup", "late-close",
          "private-ws-first", "default-ws-first", "simultaneous", "closing-then-tcp", "repeat")
+
+def _no_core_dump():
+
+    try: resource.setrlimit(resource.RLIMIT_CORE, (1, 1))
+    except (ValueError, OSError): resource.setrlimit(resource.RLIMIT_CORE, (0, 0))
+
+SANITIZE_FLAGS = "-fsanitize=address,undefined -fno-sanitize-recover=all"
+
+def use_sanitizer():
+    os.environ["PCV_VNC_TEST_CFLAGS"] = SANITIZE_FLAGS + " " + os.environ.get("PCV_VNC_TEST_CFLAGS", "")
+    os.environ.setdefault("ASAN_OPTIONS", "detect_leaks=0")
 
 
 def compile_fixture(binary, source):
@@ -50,7 +62,7 @@ class VncProxyLifetime(unittest.TestCase):
 
     def run_mode(self, mode):
         command = [*shlex.split(os.environ.get("PCV_VNC_TEST_PREFIX", "")), str(self.binary), mode]
-        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30)
+        result = subprocess.run(command, cwd=ROOT, capture_output=True, text=True, timeout=30, preexec_fn=_no_core_dump)
         self.assertEqual(result.returncode, 0, result.stdout + result.stderr)
         self.assertIn(f"PASS {mode}:", result.stdout)
         print(result.stdout.strip(), flush=True)
@@ -96,6 +108,7 @@ class VncProxyLifetime(unittest.TestCase):
 
 def mutations():
 
+    use_sanitizer()
     source = (ROOT / "src/api/ws_server.c").read_text().replace('#include "vnc_proxy.h"', (ROOT / "src/api/vnc_proxy.h").read_text())
     variants = {
         "keep-signal-handlers": ("g_signal_handlers_disconnect_by_data(vp->ws, vp);", "(void)vp->ws;", "late-close"),
@@ -122,7 +135,7 @@ def mutations():
             path.write_text(mutated)
             binary = Path(directory) / name
             compile_fixture(binary, path)
-            result = subprocess.run([str(binary), mode], cwd=ROOT, capture_output=True, text=True, timeout=10)
+            result = subprocess.run([str(binary), mode], cwd=ROOT, capture_output=True, text=True, timeout=30, preexec_fn=_no_core_dump)
             if result.returncode == 0:
                 raise AssertionError(f"surviving semantic mutant: {name}")
             if not re.search(r"assertion failed|AddressSanitizer: heap-use-after-free", result.stderr):
@@ -135,5 +148,8 @@ def mutations():
 if __name__ == "__main__":
     if sys.argv[1:] == ["--mutations"]:
         mutations()
+    elif sys.argv[1:] == ["--sanitize"]:
+        use_sanitizer()
+        unittest.main(argv=sys.argv[:1], verbosity=1)
     else:
         unittest.main(verbosity=2)

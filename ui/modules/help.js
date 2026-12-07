@@ -170,7 +170,7 @@ function renderHelp(b) {
       ['container.volume.detach', 2, 'container volume-detach', 'containers', '컨테이너에서 볼륨 분리 (컨테이너 안 모든 마운트 NS에서 떨어졌을 때만 성공)', 'Detach volume from container (succeeds only when it is gone from every mount namespace in the container)'],
       ['container.volume.list', 0, 'container volume-list', 'containers', '컨테이너 볼륨 목록', 'List container volumes'],
       ['container.env.set', 2, 'container env-set', 'containers', '컨테이너 환경변수 설정', 'Set container env variable'],
-      ['container.env.list', 0, 'container env-list', 'containers', '컨테이너 환경변수 목록', 'List container env variables'],
+      ['container.env.list', 2, 'container env-list', 'containers', '컨테이너 환경변수 목록', 'List container env variables'],
       ['container.env.delete', 2, 'container env-delete', 'containers', '컨테이너 환경변수 삭제', 'Delete container env variable'],
       ['container.health.set', 2, 'container health-set', 'containers', '컨테이너 헬스체크 설정 (type/target)', 'Set container health-check (type/target)'],
       ['container.health.get', 0, 'container health-get', 'containers', '컨테이너 헬스체크 설정 조회', 'Get container health-check config'],
@@ -382,10 +382,10 @@ function renderHelp(b) {
       ['jobs.list', 0, 'job list', 'activity-log', '비동기 작업 목록 (페이징)', 'List async jobs (paged)'],
       ['jobs.get', 0, '-', 'activity-log', 'ID로 작업 1건 조회', 'Get one job by id'],
       ['jobs.status', 2, '-', 'activity-log', 'jobs.get 별칭 (ADR-0012)', 'Alias of jobs.get (ADR-0012)'],
-      ['jobs.cancel', 2, '-', 'activity-log', '작업 취소', 'Cancel a job'],
+      ['jobs.cancel', 2, '-', 'activity-log', '작업 취소(통합 Job은 거절)', 'Cancel a job (tracked jobs are refused)'],
     ]},
     { id: 'monitor', ko: '모니터링', en: 'Monitoring', rows: [
-      ['monitor.metrics', 0, 'monitor metrics', 'mon-overview', '단일 VM libvirt 기본 정보(vm_id 필수, mem_used_mb 게스트 추정·mem_alloc_mb 할당)', 'Single-VM libvirt basics (vm_id required, mem_used_mb guest estimate, mem_alloc_mb allocation)'],
+      ['monitor.metrics', 0, '-', '-', '단일 VM libvirt 기본 정보(vm_id 필수, mem_used_mb 게스트 추정·mem_alloc_mb 할당)', 'Single-VM libvirt basics (vm_id required, mem_used_mb guest estimate, mem_alloc_mb allocation)'],
       ['monitor.fleet', 0, 'monitor fleet', 'mon-overview', '전체 플릿 통계 대시보드', 'Global fleet stats dashboard'],
       ['monitor.vm.diag', 0, 'monitor diag', 'mon-overview·mon-vms·performance', 'VM별 속도·품질·경합 신호(5초 표본 캐시)', 'Per-VM rates, data quality and contention hints (5 s sample cache)'],
       ['monitor.processes', 0, 'monitor processes', 'mon-hosts', '호스트 상위 프로세스 (type/top)', 'Top host processes (type/top)'],
@@ -820,7 +820,7 @@ function renderSwaggerApi(b) {
                                     
     { id: 'jobs', name: _L('비동기 작업', 'Async Jobs'), endpoints: [
       { m: 'GET', p: '/jobs', d: _L('작업 목록', 'Job list') },
-      { m: 'POST', p: '/jobs/{id}/cancel', d: _L('작업 취소', 'Cancel job') },
+      { m: 'POST', p: '/jobs/{id}/cancel', d: _L('작업 취소(통합 Job은 거절)', 'Cancel job (tracked jobs are refused)') },
       { m: 'GET', p: '/jobs/{id}', d: _L('작업 1건 조회', 'Get one job') },
     ]},
                                               

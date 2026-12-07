@@ -710,8 +710,12 @@ _on_metrics_updated_probe(PureCVisorVmManager *mgr __attribute__((unused)),
                                                 
                                                  
                             
-   
 int main(int argc, char *argv[]) {
+   
+    if (argc > 1) {
+        fprintf(stderr, "purecvisorsd takes no arguments (got '%s'); nothing was started\n", argv[1]);
+        return 2;
+    }
     const PcvBootstrapEditionInfo *edition_info = pcv_bootstrap_get_edition_info();
 
                                                                     
@@ -2132,9 +2136,8 @@ int main(int argc, char *argv[]) {
         }
 
                             
-        gint lock_count = pcv_vm_state_get_lock_count();
-        if (lock_count < 0) {
-            g_warning("[init] HEALTH: vm_state DB unavailable");
+        if (pcv_vm_state_is_degraded()) {
+            g_warning("[init] HEALTH: vm_state DB unavailable (see the [vm_state] CRITICAL log for the lock fallback)");
             health_errors++;
         }
 

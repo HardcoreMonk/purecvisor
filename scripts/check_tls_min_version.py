@@ -25,6 +25,7 @@
                                                             
                               
    
+import re
 import sys
 from pathlib import Path
 
@@ -35,6 +36,7 @@ TARGET = ROOT / TARGET_REL
 PRIORITY_ENV = "G_TLS_GNUTLS_PRIORITY"
 CONFIG_KEY = "min_version"
 SETENV = "g_setenv"
+ALLOWED_PRIORITY = re.compile(r"NORMAL:-VERS-ALL(?::\+VERS-TLS1\.[23])+")
 
 
 def strip_comments(text: str) -> str:
@@ -102,6 +104,13 @@ def scan_text(text: str):
         reasons.append(f'"{CONFIG_KEY}" config 키 미참조 — [tls] min_version 미존중')
     if SETENV not in code:
         reasons.append(f"{SETENV}( 미호출 — 우선순위를 프로세스 전역에 고정하지 않음")
+
+    for literal in re.findall(r'"((?:NORMAL|SECURE|PERFORMANCE|NONE)[^"\n]*)"', code):
+        if not ALLOWED_PRIORITY.fullmatch(literal):
+            reasons.append(f'허용 밖 GnuTLS 우선순위 "{literal}" — NORMAL:-VERS-ALL 뒤에 TLS1.2·1.3 만 더한다')
+    for call in re.findall(r'\bg_setenv\s*\(\s*"G_TLS_GNUTLS_PRIORITY"[^;]*;', code):
+        if not re.search(r",\s*TRUE\s*\)\s*;$", call):
+            reasons.append("우선순위 g_setenv 가 overwrite=TRUE 가 아니다 — 기존 환경값이 하한을 낮출 수 있다")
     return reasons
 
 

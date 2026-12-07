@@ -41,6 +41,14 @@
 #include "../src/utils/pcv_secure.h"
 #include "../src/utils/pcv_totp.h"
 #include "../src/utils/pcv_jwt.h"
+#include <json-glib/json-glib.h>
+#include "modules/dispatcher/handler_auth.h"
+#include "modules/dispatcher/rpc_utils.h"
+
+void pcv_test_uds_response_reset(void);
+const gchar *pcv_test_last_uds_response(void);
+void pcv_test_audit_reset(void);
+gint pcv_test_audit_call_count(void);
 
                                                                       
                                                               
@@ -467,6 +475,105 @@ test_totp_rbac_rest_gate_agreement(void)
     pc_teardown();
 }
 
+typedef void (*TotpScopeHandler)(JsonObject *, const gchar *, UdsServer *, GSocketConnection *);
+
+static void
+scope_count_critical(const gchar *dom, GLogLevelFlags lvl, const gchar *msg, gpointer data)
+{
+    (void)dom; (void)lvl; (void)msg;
+    g_atomic_int_inc((gint *)data);
+}
+
+static gint
+scope_call(TotpScopeHandler h, const gchar *params_json, gint *crit, gchar **msg_out, gchar **user_out)
+{
+    g_autoptr(JsonParser) in = json_parser_new();
+    g_assert_true(json_parser_load_from_data(in, params_json, -1, NULL));
+    pcv_test_uds_response_reset();
+    guint h1 = g_log_set_handler(NULL, G_LOG_LEVEL_CRITICAL | G_LOG_FLAG_FATAL, scope_count_critical, crit);
+    guint h2 = g_log_set_handler("Json", G_LOG_LEVEL_CRITICAL | G_LOG_FLAG_FATAL, scope_count_critical, crit);
+    h(json_node_get_object(json_parser_get_root(in)), "1", NULL, NULL);
+    g_log_remove_handler(NULL, h1);
+    g_log_remove_handler("Json", h2);
+
+    g_autoptr(JsonParser) out = json_parser_new();
+    g_assert_true(json_parser_load_from_data(out, pcv_test_last_uds_response(), -1, NULL));
+    JsonObject *resp = json_node_get_object(json_parser_get_root(out));
+    gint code = 0;
+    if (json_object_has_member(resp, "error")) {
+        JsonObject *e = json_object_get_object_member(resp, "error");
+        code = (gint)json_object_get_int_member(e, "code");
+        if (msg_out) *msg_out = g_strdup(json_object_get_string_member(e, "message"));
+    } else if (user_out) {
+        *user_out = g_strdup(json_object_get_string_member(json_object_get_object_member(resp, "result"), "username"));
+    }
+    return code;
+}
+
+static void
+scope_expect_rejected(const gchar *const *values)
+{
+    const TotpScopeHandler handlers[] = {
+        handle_auth_totp_status, handle_auth_totp_disable, handle_auth_totp_recovery_regenerate };
+    const gchar *channels[] = { "\"_pcv_caller_sub\":\"tuser\",", "" };
+    gint crit = 0;
+    pcv_test_audit_reset();
+    for (gsize h = 0; h < G_N_ELEMENTS(handlers); h++)
+        for (gsize c = 0; c < G_N_ELEMENTS(channels); c++)
+            for (gsize v = 0; values[v]; v++) {
+                g_autofree gchar *json = g_strdup_printf("{%s\"code\":\"123456\",\"username\":%s}",
+                                                         channels[c], values[v]);
+                g_autofree gchar *msg = NULL;
+                g_assert_cmpint(scope_call(handlers[h], json, &crit, &msg, NULL), ==, PURE_RPC_ERR_INVALID_PARAMS);
+                g_assert_cmpstr(msg, ==, "username must be a string");
+            }
+    g_assert_cmpint(g_atomic_int_get(&crit), ==, 0);
+    g_assert_cmpint(pcv_test_audit_call_count(), ==, 0);
+}
+
+static void
+test_totp_scope_object_array_username(gpointer *f, gconstpointer d)
+{
+    (void)f; (void)d;
+    const gchar *values[] = { "{}", "{\"name\":\"tuser\"}", "[]", "[\"tuser\"]", NULL };
+    scope_expect_rejected(values);
+}
+
+static void
+test_totp_scope_number_bool_username(gpointer *f, gconstpointer d)
+{
+    (void)f; (void)d;
+    const gchar *values[] = { "1", "0", "1.5", "true", "false", NULL };
+    scope_expect_rejected(values);
+}
+
+static void
+test_totp_scope_string_username_unchanged(gpointer *f, gconstpointer d)
+{
+    (void)f; (void)d;
+    gint crit = 0;
+    const gchar *self_ok[] = {
+        "{\"_pcv_caller_sub\":\"tuser\"}", "{\"_pcv_caller_sub\":\"tuser\",\"username\":null}",
+        "{\"_pcv_caller_sub\":\"tuser\",\"username\":\"\"}", "{\"_pcv_caller_sub\":\"tuser\",\"username\":\"tuser\"}",
+        "{\"username\":\"tuser\"}" };
+    for (gsize i = 0; i < G_N_ELEMENTS(self_ok); i++) {
+        g_autofree gchar *user = NULL;
+        g_assert_cmpint(scope_call(handle_auth_totp_status, self_ok[i], &crit, NULL, &user), ==, 0);
+        g_assert_cmpstr(user, ==, "tuser");
+    }
+    g_autofree gchar *msg = NULL;
+    g_assert_cmpint(scope_call(handle_auth_totp_status, "{\"_pcv_caller_sub\":\"tuser\",\"username\":\"other\"}",
+                               &crit, &msg, NULL), ==, PURE_RPC_ERR_FORBIDDEN);
+    const gchar *uds_missing[] = { "{}", "{\"username\":null}", "{\"username\":\"\"}" };
+    for (gsize i = 0; i < G_N_ELEMENTS(uds_missing); i++) {
+        g_clear_pointer(&msg, g_free);
+        g_assert_cmpint(scope_call(handle_auth_totp_status, uds_missing[i], &crit, &msg, NULL), ==,
+                        PURE_RPC_ERR_INVALID_PARAMS);
+        g_assert_cmpstr(msg, ==, "username is required (no verified caller identity on this channel)");
+    }
+    g_assert_cmpint(g_atomic_int_get(&crit), ==, 0);
+}
+
 void
 test_rbac_totp_register(void)
 {
@@ -495,4 +602,11 @@ test_rbac_totp_register(void)
     g_test_add_func("/rbac_totp/rbac_policy", test_totp_rbac_policy);
     g_test_add_func("/rbac_totp/rbac_rest_gate_agreement",
                     test_totp_rbac_rest_gate_agreement);
+
+    g_test_add("/rbac_totp/scope/object_array_username", gpointer, NULL,
+               totp_setup_fresh, test_totp_scope_object_array_username, totp_teardown);
+    g_test_add("/rbac_totp/scope/number_bool_username", gpointer, NULL,
+               totp_setup_fresh, test_totp_scope_number_bool_username, totp_teardown);
+    g_test_add("/rbac_totp/scope/string_username_unchanged", gpointer, NULL,
+               totp_setup_fresh, test_totp_scope_string_username_unchanged, totp_teardown);
 }

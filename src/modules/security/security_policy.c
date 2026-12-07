@@ -97,6 +97,7 @@ static const gchar *const k_lsm_known_tool_names[] = {
     "fuser", "getcap", "guestfish", "ip", "iptables", "iscsiadm", "kill", "kpartx", "ls",
     "lspci", "lxc-attach", "lxc-checkpoint", "lxc-create", "lxc-destroy",
     "lxc-info", "lxc-stop", "lxc-usernsexec", "mdevctl", "mkdir", "modprobe", "nft",
+    "nmcli",
     "nvidia-smi", "ovn-nbctl", "ovn-sbctl", "ovs-appctl", "ovs-vsctl", "ovsdb-client",
     "partprobe", "partx", "pgrep", "pkill", "qemu-img", "retis", "rm", "sha256sum", "ss",
     "ssh-keyscan", "suricata", "sysctl", "systemctl", "tar", "tc", "timeout",

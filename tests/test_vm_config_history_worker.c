@@ -240,6 +240,35 @@ start(const Env *e, PcvVmCfgHistConfig *c)
 #define U2 "22222222-2222-4222-8222-222222222222"
 #define U3 "33333333-3333-4333-8333-333333333333"
 
+void pcv_test_vmch_state_take(char *out, size_t size);
+
+static void
+test_worker_state_gauge_after_mainloop_ready(void)
+{
+    const struct { gboolean enabled; const gchar *db_path, *label; } cases[] = {
+        {TRUE, NULL, "state=\"ok\""}, {FALSE, NULL, "state=\"disabled\""},
+        {TRUE, "/dev/null/x/vm_config_history.db", "state=\"unavailable\""}};
+    for (guint i = 0; i < G_N_ELEMENTS(cases); i++) {
+        Env e;
+        env_init(&e);
+        PcvVmCfgHistConfig c = cfg_for(&e);
+        c.enabled = cases[i].enabled;
+        if (cases[i].db_path)
+            c.db_path = (gchar *)cases[i].db_path;
+        c.wait_mainloop = TRUE;
+        start(&e, &c);
+        char seen[64];
+        pcv_test_vmch_state_take(seen, sizeof seen);
+        while (g_main_context_iteration(NULL, FALSE))
+            ;
+        g_assert_true(pcv_vm_cfg_hist_sync(5000));
+        pcv_test_vmch_state_take(seen, sizeof seen);
+        g_assert_cmpstr(seen, ==, cases[i].label);
+        pcv_vm_cfg_hist_shutdown();
+        env_clear(&e);
+    }
+}
+
 static void
 test_worker_first_boot_baselines(void)
 {
@@ -821,6 +850,7 @@ void test_vm_config_history_worker_register(void);
 void
 test_vm_config_history_worker_register(void)
 {
+    g_test_add_func("/vm_config_history/worker/state_gauge_after_mainloop_ready", test_worker_state_gauge_after_mainloop_ready);
     g_test_add_func("/vm_config_history/worker/worker_first_boot_baselines", test_worker_first_boot_baselines);
     g_test_add_func("/vm_config_history/worker/worker_debounce_merges", test_worker_debounce_merges);
     g_test_add_func("/vm_config_history/worker/worker_coalesce_after_30_rows", test_worker_coalesce_after_30_rows);

@@ -244,6 +244,8 @@ void shutdown_pending_state_machine(void);
    
 gint pcv_vm_state_get_lock_count(void);
 
+gboolean pcv_vm_state_is_degraded(void);
+
    
                         
   

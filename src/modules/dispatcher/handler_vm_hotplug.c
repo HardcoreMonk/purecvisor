@@ -693,7 +693,7 @@ void handle_vm_set_bandwidth(JsonObject *params, const gchar *rpc_id,
                                                                
     gchar *iface = NULL;
     {
-        const gchar *argv2[] = {"virsh", "domiflist", name, NULL};
+        const gchar *argv2[] = {"virsh", "domiflist", "--", name, NULL};
         gchar *stdout_buf = NULL;
         GError *spawn_err = NULL;
         if (pcv_spawn_sync(argv2, &stdout_buf, NULL, &spawn_err) && stdout_buf) {

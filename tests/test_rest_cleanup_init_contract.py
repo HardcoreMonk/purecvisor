@@ -173,6 +173,46 @@ def check(text: str, functions=None) -> dict[str, list[str]]:
     return out
 
 
+def check_skeleton(text: str, functions=None) -> list[str]:
+
+    code = strip_c(text)
+    body = rpc_extract.function_body_in(code, rpc_extract.REQUEST_FN)
+    if body is None:
+        return ["골격(_on_request) 정의를 찾지 못함"]
+    fns = rpc_extract.rest_block_functions() if functions is None else tuple(functions)
+    if not fns:
+        return ["구간 함수 매니페스트가 비어 있다"]
+    var = re.escape(CTX_VAR)
+    call = re.compile(r"\b(" + "|".join(map(re.escape, fns)) + r")\s*\(\s*" + var + r"\s*\)")
+    out: list[str] = []
+    last_chain: dict[str, int] = {}
+    seen = 0
+    for c in call.finditer(body):
+        seen += 1
+        name = re.escape(c.group(1))
+        start = max(body.rfind(ch, 0, c.start()) for ch in ";{}") + 1
+        end = body.find(";", c.end())
+        stmt = re.sub(r"\s+", " ", body[start:end + 1]).strip() if end >= 0 else body[start:].strip()
+        inner = name + r" ?\( ?" + var + r" ?\)"
+        if re.fullmatch(r"PCV_REST_RUN ?\( ?" + inner + r" ?\) ?;", stmt):
+            continue
+        m = (re.fullmatch(r"(?:PcvRestStep )?([A-Za-z_]\w*) ?= ?" + inner + r" ?;", stmt)
+             or re.fullmatch(r"if ?\( ?([A-Za-z_]\w*) ?== ?PCV_REST_STEP_UNMATCHED ?\) ?\1 ?= ?" + inner + r" ?;", stmt))
+        if m:
+            last_chain[m.group(1)] = end + 1
+            continue
+        out.append(f"구간 함수 호출 `{stmt[:90]}`이 PCV_REST_RUN(…)으로 감싸이지도, 사슬 대입도 아니다"
+                   " — 구간이 돌려준 CLEANUP·RETURN을 골격이 버려 응답이 두 번 갈 수 있다")
+    if seen == 0:
+        out.append("골격에서 구간 함수 호출을 하나도 찾지 못함 — 계약 파서 점검")
+    for chain_var, pos in last_chain.items():
+        exit_re = re.compile(r"\s*if\s*\(\s*" + re.escape(chain_var)
+                             + r"\s*==\s*PCV_REST_STEP_CLEANUP\s*\)\s*goto\s+cleanup\s*;")
+        if not exit_re.match(body, pos):
+            out.append(f"사슬 출구 `if ({chain_var} == PCV_REST_STEP_CLEANUP) goto cleanup;`가 마지막 사슬 대입 바로 다음 문장이 아니다"
+                       " — 사슬이 응답을 보낸 뒤 404·디스패치 꼬리로 떨어진다")
+    return out
+
 class RestCleanupInitContract(unittest.TestCase):
                                    
 
@@ -191,6 +231,30 @@ class RestCleanupInitContract(unittest.TestCase):
 
     def test_no_cleanup_bypass_after_request_id_allocated(self):
         self.assertFalse(self.result["bypass"], self.result["bypass"])
+
+    def test_skeleton_calls_every_block_function_in_a_guarded_form(self):
+
+        text = rpc_extract.rest_family_text(ROOT)
+        self.assertEqual(check_skeleton(text), [])
+
+        body = rpc_extract.function_body_in(strip_c(text), rpc_extract.REQUEST_FN)
+        for fn in rpc_extract.rest_block_functions():
+            hits = len(re.findall(r"\b" + re.escape(fn) + r"\s*\(\s*" + re.escape(CTX_VAR) + r"\s*\)", body))
+            self.assertEqual(hits, 1, f"{fn}: 골격 호출 {hits}회")
+
+    def test_skeleton_real_tree_mutations_are_red(self):
+
+        text = rpc_extract.rest_family_text(ROOT)
+        fns = rpc_extract.rest_block_functions()
+        wrapped = [f for f in fns if f"PCV_REST_RUN({f}({CTX_VAR}));" in text]
+        self.assertGreaterEqual(len(wrapped), 2, wrapped)
+        for fn in wrapped:
+            bare = _once(text, f"PCV_REST_RUN({fn}({CTX_VAR}));", f"{fn}({CTX_VAR});")
+            self.assertTrue(any("감싸이지도" in r for r in check_skeleton(bare)), fn)
+        dropped = _once(text, f"PCV_REST_RUN({wrapped[0]}({CTX_VAR}));", f"(void){wrapped[0]}({CTX_VAR});")
+        self.assertTrue(any("감싸이지도" in r for r in check_skeleton(dropped)))
+        no_exit = _once(text, "    if (st == PCV_REST_STEP_CLEANUP) goto cleanup;\n", "")
+        self.assertTrue(any("사슬 출구" in r for r in check_skeleton(no_exit)))
 
 
                                                                           
@@ -370,6 +434,60 @@ class RestCleanupInitCounterfactual(unittest.TestCase):
                                                                          
         self.assertRed(_once(SPLIT, "    g_free(rq->rpc);\n", ""), "frees", "rpc")
 
+
+_CHAIN = ("    PcvRestStep st = pcv_rest_map_compute(rq);\n")
+_CHAIN3 = (_CHAIN + "    if (st == PCV_REST_STEP_UNMATCHED) st = pcv_rest_map_observe(rq);\n"
+           "    if (st == PCV_REST_STEP_UNMATCHED)\n        st = pcv_rest_map_platform(rq);   /* 줄바꿈·주석이 있어도 같다 */\n")
+_EXIT = "    if (st == PCV_REST_STEP_CLEANUP) goto cleanup;\n"
+
+class RestSkeletonShapeCounterfactual(unittest.TestCase):
+
+    def assertSkeletonRed(self, text: str, needle: str):
+        got = check_skeleton(text)
+        self.assertTrue(any(needle in r for r in got), got)
+
+    def test_split_shape_passes(self):
+        self.assertEqual(check_skeleton(SPLIT), [])
+
+    def test_three_piece_chain_passes(self):
+        self.assertEqual(check_skeleton(_once(SPLIT, _CHAIN, _CHAIN3)), [])
+
+    def test_unwrapped_sequential_call_is_red(self):
+        self.assertSkeletonRed(_once(SPLIT, "    PCV_REST_RUN(pcv_rest_auth_token(rq));\n", "    pcv_rest_auth_token(rq);\n"),
+                               "감싸이지도")
+
+    def test_sequential_call_with_discarded_result_is_red(self):
+        self.assertSkeletonRed(_once(SPLIT, "    PCV_REST_RUN(pcv_rest_prelude(rq));\n", "    (void)pcv_rest_prelude(rq);\n"),
+                               "감싸이지도")
+
+    def test_sequential_call_inside_condition_is_red(self):
+
+        self.assertSkeletonRed(_once(SPLIT, "    PCV_REST_RUN(pcv_rest_auth_token(rq));\n",
+                                     "    if (pcv_rest_auth_token(rq) == PCV_REST_STEP_CLEANUP) goto cleanup;\n"),
+                               "감싸이지도")
+
+    def test_missing_chain_exit_is_red(self):
+        self.assertSkeletonRed(_once(SPLIT, _EXIT, ""), "사슬 출구")
+
+    def test_missing_chain_exit_after_three_piece_chain_is_red(self):
+        self.assertSkeletonRed(_once(_once(SPLIT, _CHAIN, _CHAIN3), _EXIT, ""), "사슬 출구")
+
+    def test_chain_exit_replaced_by_return_test_is_red(self):
+        self.assertSkeletonRed(_once(SPLIT, _EXIT, "    if (st == PCV_REST_STEP_RETURN) return;\n"), "사슬 출구")
+
+    def test_statement_between_chain_and_exit_is_red(self):
+
+        self.assertSkeletonRed(_once(SPLIT, _EXIT, "    send_404(rq->msg);\n" + _EXIT), "사슬 출구")
+
+    def test_chain_exit_in_comment_only_is_red(self):
+        self.assertSkeletonRed(_once(SPLIT, _EXIT, "    /* if (st == PCV_REST_STEP_CLEANUP) goto cleanup; */\n"), "사슬 출구")
+
+    def test_pre_split_shape_has_no_block_calls(self):
+
+        self.assertSkeletonRed(PLAIN, "하나도 찾지 못함")
+
+    def test_missing_skeleton_definition_is_red(self):
+        self.assertSkeletonRed(SPLIT.replace("_on_request(", "_on_request_gone("), "정의를 찾지 못함")
 
 if __name__ == "__main__":
     unittest.main()

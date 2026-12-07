@@ -19,6 +19,8 @@
 #include "modules/virt/vm_manager.h"
 #include "modules/virt/vm_start_capacity.h"
 #include "modules/dispatcher/handler_vm_start.h"
+#include "modules/network/vpc/vpc_manager.h"
+#include "modules/resource/resource_gate.h"
 #include "modules/virt/virt_conn_pool.h"
 #include "modules/network/pcv_qos.h"
 #include "modules/network/network_manager.h"
@@ -217,6 +219,13 @@ void pcv_audit_log(const gchar *user, const gchar *method, const gchar *target,
 }
 void pure_uds_server_send_response(UdsServer *server, GSocketConnection *connection, const gchar *text)
 { (void)server; (void)connection; g_free(rpc_response); rpc_response = g_strdup(text); effect("RESPONSE"); }
+
+
+gboolean pcv_vpc_bridge_is_managed(const gchar *bridge_name) { (void)bridge_name; g_assert_not_reached(); }
+gboolean pcv_res_gate(JsonObject *params, GSocketConnection *conn, const gchar *method, const gchar *param_name, PcvResKind kind,
+                      const gchar *value, gchar **effective_out, PcvResPin *pin_out, const gchar *rpc_id, UdsServer *server)
+{ (void)params; (void)conn; (void)method; (void)param_name; (void)kind; (void)value; (void)effective_out; (void)pin_out;
+  (void)rpc_id; (void)server; g_assert_not_reached(); }
 
 PcvWsScopeKind pcv_ws_scope_kind(const gchar *type)
 { return g_strcmp0(type, "job.complete") == 0 ? PCV_WS_SCOPE_JOB : PCV_WS_SCOPE_ALL; }

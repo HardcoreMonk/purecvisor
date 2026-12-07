@@ -100,7 +100,7 @@ BURST=256
                                                             
 STATE="$(mktemp -d "${TMPDIR:-/tmp}/pcv-qosrehydrate.XXXXXX")"
 pcv_iso_check_state_fs "$STATE" || { rm -rf "$STATE"; exit 1; }                                                   
-mkdir -p "$STATE/var-lib" "$STATE/etc" "$STATE/mockbin" "$STATE/sysnet"
+mkdir -p "$STATE/var-lib" "$STATE/etc" "$STATE/mockbin" "$STATE/sysnet" "$STATE/run-net"
 SOCK="$STATE/var-lib/daemon.sock"
 TC_LOG="$STATE/var-lib/tc_mock.log"                             
 
@@ -120,6 +120,16 @@ printf 'TC %s\n' "$*" >> /var/lib/purecvisor/tc_mock.log 2>/dev/null || true
 exit 0
 MOCKEOF
 chmod +x "$STATE/mockbin/tc"
+
+printf '{"mode":"nat","cidr":"10.9.9.1/24"}' > "$STATE/run-net/dnsmasq-${IFACE}.meta"
+cat > "$STATE/mockbin/virsh" <<MOCKEOF
+#!/bin/sh
+case "\$*" in
+  *domiflist*) printf ' Interface   Type     Source    Model    MAC\\n ${SESSION_VNET}       network  default   virtio   52:54:00:00:00:07\\n'; exit 0 ;;
+  *) exit 1 ;;
+esac
+MOCKEOF
+chmod +x "$STATE/mockbin/virsh"
 
                                                          
 cat > "$STATE/etc/daemon.conf" <<EOF
@@ -187,6 +197,8 @@ boot() {
         --bind "$STATE/etc" /etc/purecvisor \
         --bind "$STATE/sysnet" /sys/class/net \
         --ro-bind "$STATE/mockbin/tc" /usr/sbin/tc \
+        --ro-bind "$STATE/mockbin/virsh" /usr/bin/virsh \
+        --bind "$STATE/run-net" /run/purecvisor/network \
         --setenv PCV_LIBVIRT_URI test:///default \
         --setenv PURECVISOR_LIBVIRT_URI test:///default \
         --chdir / \

@@ -60,6 +60,9 @@ window.PCV = window.PCV || {};
 
   var _state = { activeTab: 'home', badges: { alerts: 0, healing: 0 } };
 
+  var _session = 0;
+  var _wasAuthed = false;
+
   var MOBILE_SVG_NS = 'http://www.w3.org/2000/svg';
   function _mobileIcon(symbol) {
     var svg = document.createElementNS(MOBILE_SVG_NS, 'svg');
@@ -191,6 +194,15 @@ window.PCV = window.PCV || {};
     var authed = !!window.authToken && !document.body.classList.contains('login-active');
     if (phone && authed && !document.getElementById(SCREEN_ID)) mount();
     else if ((!phone || !authed) && document.getElementById(SCREEN_ID)) unmount();
+    if (authed) _wasAuthed = true;
+    else if (_wasAuthed) { _wasAuthed = false; _resetSession(); }
+  }
+
+  function _resetSession() {
+    _session++;
+    _state.activeTab = 'home';
+    _state.badges = { alerts: 0, healing: 0 };
+    _alertsData = { alerts: [], suricata: null, ips: null };
   }
 
                    
@@ -250,9 +262,22 @@ window.PCV = window.PCV || {};
     return PCV.uxlib.msg('err', { tag: 'div', cls: 'm-hint' }, _t(ko, en));
   }
 
+
+  function _accountRow(user) {
+    var el = PCV.uxlib.el;
+    return el('div', { class: 'm-listcard m-account' },
+      el('span', { class: 'm-name' }, user || ''),
+      el('div', { class: 'm-actions' },
+        el('button', { class: 'btn', type: 'button', onClick: function () { if (typeof window.doLogout === 'function') window.doLogout(); } },
+          _t('로그아웃', 'Logout')),
+        el('button', { class: 'btn', type: 'button', title: _t('이 계정의 모든 기기에서 로그아웃', 'Sign out of every device for this account'),
+          onClick: function () { if (typeof window.doLogoutAll === 'function') window.doLogoutAll(); } },
+          _t('모든 기기', 'All devices'))));
+  }
+
   function buildHome(d) {
     var el = PCV.uxlib.el;
-    d = d || { vms: [], containers: [], alerts: [], hostCpu: 0, hostMem: 0 };
+    d = d || { vms: [], containers: [], alerts: [], hostCpu: null, hostMem: null };
     var vms = d.vms || [], ctrs = d.containers || [], alerts = d.alerts || [];
 
     function unknownSeg(label) { return { count: '—', label: label, status: 'idle', sub: _t('알 수 없음', 'unknown') }; }
@@ -269,7 +294,8 @@ window.PCV = window.PCV || {};
         : { count: critWarn, label: _t('알림', 'Alerts'), status: critWarn > 0 ? 'crit' : 'ok', sub: _t('미해결', 'open') }
     ], { onNavigate: function (s) { if (s.label === _t('알림', 'Alerts')) showTab('alerts'); else showTab('power'); } });
 
-    var cpu = Math.round(d.hostCpu || 0), mem = Math.round(d.hostMem || 0);
+    var pct = function (v) { return typeof v === 'number' && isFinite(v) ? Math.round(v) : null; };
+    var cpu = pct(d.hostCpu), mem = pct(d.hostMem);
     var gauges = el('div', { class: 'sg grid-2' },
       HN.gauge({ value: cpu, warn: 80, crit: 95, unit: '%', label: 'CPU' }),
       HN.gauge({ value: mem, warn: 80, crit: 95, unit: '%', label: _t('메모리', 'Memory') }));
@@ -296,7 +322,8 @@ window.PCV = window.PCV || {};
         _t('Single Edge 노드 상태와 빠른 작업', 'Single Edge status and quick actions')),
       bar, gauges,
       el('div', { class: 'mscreen-section-title' }, _t('빠른 작업', 'Quick actions')), quick,
-      el('div', { class: 'mscreen-section-title' }, _t('최근 알림', 'Recent alerts')), recent);
+      el('div', { class: 'mscreen-section-title' }, _t('최근 알림', 'Recent alerts')), recent,
+      el('div', { class: 'mscreen-section-title' }, _t('계정', 'Account')), _accountRow(d.user));
   }
                                                            
                                                       
@@ -534,13 +561,16 @@ window.PCV = window.PCV || {};
     var scr = document.getElementById(SCREEN_ID); if (!scr) return;
     if (!scr.querySelector('.mscreen-body')) showSkeleton(scr, 4);
     if (!window.authToken) { _paint(_empty(_t('로그인 후 이용 가능', 'Sign in to continue'))); return; }
+    var session = _session;
     var vms = await _fetchListOrNull(EP.VM_LIST());
     var ctrs = await _fetchListOrNull(EP.CTR_LIST());
     var alerts = await _fetchListOrNull(EP.ALERTS());
+    if (session !== _session) return;
     var d = {
       vms: vms, containers: ctrs, alerts: alerts,
-      hostCpu: (PCV.metrics && PCV.metrics.latest('host.cpu')) || 0,
-      hostMem: (PCV.metrics && PCV.metrics.latest('host.mem')) || 0
+      user: (window.currentUser && window.currentUser.username) || '',
+      hostCpu: PCV.metrics ? PCV.metrics.latest('host.cpu') : null,
+      hostMem: PCV.metrics ? PCV.metrics.latest('host.mem') : null
     };
     if (alerts) setBadges({ alerts: _alertBadgeCount(alerts) });
     if (_state.activeTab === 'home') _paint(buildHome(d));
@@ -549,9 +579,11 @@ window.PCV = window.PCV || {};
     var scr = document.getElementById(SCREEN_ID); if (!scr) return;
     if (!scr.querySelector('.mscreen-body')) showSkeleton(scr, 4);
     if (!window.authToken) { _paint(_empty(_t('로그인 후 이용 가능', 'Sign in to continue'))); return; }
+    var session = _session;
     var alerts = await _fetchListOrNull(EP.ALERTS());
     var sur = await _rpc('suricata.status', {}).catch(function () { return null; });
     var ips = await _rpc('suricata.ips.status', {}).catch(function () { return null; });
+    if (session !== _session) return;
     _alertsData = { alerts: alerts, suricata: sur, ips: ips };
     if (alerts) setBadges({ alerts: _alertBadgeCount(alerts) });
     if (_state.activeTab === 'alerts') { _renderAlerts(); _ensureAlertsSub(); }
@@ -560,15 +592,19 @@ window.PCV = window.PCV || {};
     var scr = document.getElementById(SCREEN_ID); if (!scr) return;
     if (!scr.querySelector('.mscreen-body')) showSkeleton(scr, 4);
     if (!window.authToken) { _paint(_empty(_t('로그인 후 이용 가능', 'Sign in to continue'))); return; }
+    var session = _session;
     var vms = await _fetchListOrNull(EP.VM_LIST());
     var ctrs = await _fetchListOrNull(EP.CTR_LIST());
+    if (session !== _session) return;
     if (_state.activeTab === 'power') _paint(buildPower({ vms: vms, containers: ctrs }));
   }
   async function showHealing() {
     var scr = document.getElementById(SCREEN_ID); if (!scr) return;
     if (!scr.querySelector('.mscreen-body')) showSkeleton(scr, 3);
     if (!window.authToken) { _paint(_empty(_t('로그인 후 이용 가능', 'Sign in to continue'))); return; }
+    var session = _session;
     if (PCV.selfhealing && PCV.selfhealing.refresh) { try { await PCV.selfhealing.refresh(); } catch {                                                                       } }
+    if (session !== _session) return;
     var st = (PCV.selfhealing && PCV.selfhealing.state) || { mode: null, pending: [], history: [] };
     setBadges({ healing: (st.pending || []).length });
     if (_state.activeTab === 'healing') _paint(buildHealing(st));
@@ -714,10 +750,13 @@ window.PCV = window.PCV || {};
                                                                    
   async function refreshBadges() {
     if (!window.authToken) return;
+    var session = _session;
     try {
       var alerts = await _fetchListOrNull(EP.ALERTS());
+      if (session !== _session) return;
       if (alerts) setBadges({ alerts: _alertBadgeCount(alerts) });
       var hR = await _rpc('healing.pending', {});
+      if (session !== _session) return;
       var healing = Array.isArray(hR) ? hR.length : 0;
       setBadges({ healing: healing });
     } catch {                                                                        }

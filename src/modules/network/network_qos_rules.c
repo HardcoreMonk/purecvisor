@@ -279,6 +279,29 @@ pcv_network_qos_rules_remove(const gchar *iface, const gchar *direction)
 }
 
                                                              
+gboolean
+pcv_network_qos_rules_has(const gchar *iface, const gchar *direction)
+{
+    const gboolean all = g_strcmp0(direction, "all") == 0;
+    const gboolean egress = all || g_strcmp0(direction, "egress") == 0;
+    const gboolean ingress = all || g_strcmp0(direction, "ingress") == 0;
+    if (!iface || !*iface || (!egress && !ingress))
+        return FALSE;
+    g_autofree gchar *key_eg = g_strdup_printf("%s:egress", iface);
+    g_autofree gchar *key_in = g_strdup_printf("%s:ingress", iface);
+    gboolean found = FALSE;
+    g_mutex_lock(&g_rules_mu);
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (g_file_test(QOS_PERSIST_PATH, G_FILE_TEST_EXISTS) && json_parser_load_from_file(parser, QOS_PERSIST_PATH, NULL)) {
+        JsonNode *node = json_parser_get_root(parser);
+        if (node && JSON_NODE_HOLDS_OBJECT(node)) {
+            JsonObject *root = json_node_get_object(node);
+            found = (!egress || json_object_has_member(root, key_eg)) && (!ingress || json_object_has_member(root, key_in));
+        }
+    }
+    g_mutex_unlock(&g_rules_mu);
+    return found;
+}
                                                                    
                                                                    
 static void

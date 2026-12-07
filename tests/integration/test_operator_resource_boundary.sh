@@ -1,4 +1,89 @@
 #!/usr/bin/env bash
+                                                                                                                  
+                                                                                                   
+                                                              
+                                                                                                           
+                                                              
+                                                                          
+                                                                            
+                                                      
+ 
+                                                                                
+                                                                             
+        
+                                                                                                      
+                                                                                                         
+                                                                                                       
+                                   
+                                                                                                                 
+                                                                                                                
+                                                                                                    
+                                                                                                                         
+                                                                                                                                     
+                                                                                           
+                                   
+                                                                                                                            
+                              
+                                                                                                           
+                                                                                            
+                                                                       
+                                                                            
+                           
+                                                                                                                  
+                                                                                             
+                                                                                                                            
+                                                                                                                        
+                                                                       
+                                                                                                                       
+                                                                                                                    
+                                                                                                                                       
+                                                                                                               
+                                                                                                                                 
+                                                                                                                                              
+                                                                                                            
+                                                                                                             
+                                                                                                          
+                                                                                                             
+                                             
+                                                                                                  
+                                                                                                                     
+                                                                                                                  
+                                                                                                        
+                                                                                    
+                                                                                                              
+                                                                                                                
+                                                                                                  
+                                   
+                                                                  
+                                                                                                  
+                                                                           
+ 
+                                                             
+                                                                                    
+                                                                                                                    
+                                                                                 
+                                                
+                                                  
+                                                                                                       
+                                                                                           
+                                                                                                      
+                                                                                              
+                                                                                                                
+                                                                                                                                                         
+                                                                                        
+                                                                                         
+                                                                                                 
+                                                                                             
+                                                                                         
+                                                                                     
+ 
+                                                                                             
+                                                                                    
+          
+ 
+                                                               
+                                                                                                        
+                                             
 
 set -uo pipefail
 
@@ -24,6 +109,7 @@ command -v curl     >/dev/null 2>&1 || skip "curl 미설치"
 command -v python3  >/dev/null 2>&1 || skip "python3 미설치"
 command -v jq       >/dev/null 2>&1 || skip "jq 미설치"
 command -v setsid   >/dev/null 2>&1 || skip "setsid 미설치"
+DNSMASQ_BIN="$(command -v dnsmasq)" || skip "dnsmasq 미설치"
 pcv_iso_capable || skip "$PCV_ISO_SKIP_REASON"
 if [ ! -x "$DAEMON_BIN" ] || [ ! -x "$PCVCTL_BIN" ]; then
     info "데몬·pcvctl 바이너리 없음 — make daemon cli 시도"
@@ -88,6 +174,10 @@ cat > "$STATE/etc/topo.xml" <<XML
     </devices>
   </domain>
   <domain type="test">
+    <name>a02-z</name><memory>65536</memory><os><type>hvm</type></os>
+    $(owner_md zed)
+  </domain>
+  <domain type="test">
     <name>a02-n</name><memory>65536</memory><os><type>hvm</type></os>
     <devices>
       <hostdev mode="subsystem" type="usb"><source><vendor id="0x1d6b"/><product id="0x0002"/></source></hostdev>
@@ -96,6 +186,11 @@ cat > "$STATE/etc/topo.xml" <<XML
 </node>
 XML
 LIBVIRT_URI='test:///etc/purecvisor/topo.xml'
+
+                                                                     
+cp "$DNSMASQ_BIN" "$STATE/dnsmasq.real"
+printf '#!/bin/sh\nexec "%s" --test "$@"\n' "$STATE/dnsmasq.real" > "$STATE/dnsmasq.mock"
+chmod 0755 "$STATE/dnsmasq.real" "$STATE/dnsmasq.mock"
 
 cat > "$STATE/etc/daemon.conf" <<CONF
 [daemon]
@@ -226,6 +321,7 @@ boot() {
         --bind "$STATE/var-lib" /var/lib/purecvisor \
         --bind "$STATE/etc" /etc/purecvisor \
         --bind "$STATE" "$STATE" \
+        --ro-bind "$STATE/dnsmasq.mock" "$DNSMASQ_BIN" \
         --setenv PCV_LIBVIRT_URI "$LIBVIRT_URI" \
         --setenv PURECVISOR_LIBVIRT_URI "$LIBVIRT_URI" \
         --chdir / \
@@ -658,6 +754,115 @@ expect_invalid "12m: UDS(ADMIN) sriov + tenant-overlay + network_bridge none(A1 
 [ "$(ecode "$r")" = "-32602" ] || admin_accepted_cleanup "12m(base)" a02-pci12 "$r"
 uds resource.unregister '{"name":"pci-a"}' >/dev/null
 
+                                                                 
+                                                                                    
+                                                                 
+MSG_VPC_NIC='VPC-managed NICs must be attached through vpc.attachment.create'
+MSG_VPC_CT='VPC-managed bridges cannot be used by container.create'
+expect_code() {                                    
+    if [ "$(ecode "$2")" = "$3" ] && [ "$(emsg "$2")" = "$4" ]; then
+        pass "$1: $3 \"$4\""
+    else
+        fail "$1: 기대 $3 \"$4\" — 응답 $(brief "$2")"
+    fi
+}
+no_denied_rows() {                                                        
+    sleep 0.5
+    local n; n="$(aq "SELECT COUNT(*) FROM audit_log WHERE id > $2 AND method='$3' AND result='denied';")"
+    if [ "${n:-x}" = 0 ]; then pass "$1: $3 denied 감사 0행"; else fail "$1: $3 denied 감사 ${n:-?}행(기대 0)"; fi
+}
+start_accepted() {                                                                     
+    local r=""
+    for _ in $(seq 1 30); do
+        r="$(uds vm.start "$2")"
+        [ "$(res "$r" '.')" = '"accepted"' ] && { pass "$1: accepted"; return 0; }
+        sleep 0.5
+    done
+    fail "$1: 기대 accepted — 응답 $(brief "$r")"
+}
+
+ZED_PW='A02ZedE2ePw-not-for-prod1'
+mk_user zed "$ZED_PW" operator
+TOK_ZED="$(login_token zed "$ZED_PW")"
+TOK_ADMIN="$(login_token admin "$ADMIN_PW")"
+[ -n "$TOK_ZED" ] && [ -n "$TOK_ADMIN" ] || fail "15: 로그인 실패(zed ${#TOK_ZED}, admin ${#TOK_ADMIN})"
+
+r="$(uds vpc.create '{"tenant":"ta","name":"a02vpc","egress_mode":"isolated","subnet_name":"s1","subnet_cidr":"10.231.77.0/24","subnet_mtu":1500}')"
+vjob="$(printf '%s' "$r" | jq -r '.result.job_id // empty' 2>/dev/null)"
+vst="$([ -n "$vjob" ] && job_wait "$vjob")"
+VPC_BR="$(uds jobs.get "{\"job_id\":\"$vjob\"}" | jq -r '.result.result | (if type=="string" then fromjson else . end) | .subnet.bridge_name // empty' 2>/dev/null)"
+if [ "$vst" = completed ] && [ -n "$VPC_BR" ]; then
+    pass "15: 격리 데몬 VPC subnet 생성 — bridge $VPC_BR"
+else
+    fail "15: VPC subnet 을 만들지 못해 관리 bridge 사례(V5·C1–C4)를 판정할 수 없다 — 상태 '${vst:-?}' $(brief "$r")"
+    VPC_BR=""
+fi
+
+                  
+M="$(max_id)"
+r="$(rpc "$TOK_ALICE" vm.start '{"vm_id":"a02-a","bridge_name":"br-mgmt"}')"
+expect_deny "V1: alice vm.start a02-a bridge_name=br-mgmt" "$r" not_allowed bridge_name
+audit_denied "V1 alice" "$M" vm.start alice
+t="$(aq "SELECT target FROM audit_log WHERE id > $M AND method='vm.start' AND error_code=-32006;")"
+if [ "$t" = "bridge_name=br-mgmt" ]; then pass "V1: 감사 대상 'bridge_name=br-mgmt'"; else fail "V1: 감사 대상 '${t:-?}'"; fi
+                                                                                 
+r="$(rpc "$TOK_ZED" vm.start '{"vm_id":"a02-z","bridge_name":"virbr0"}')"
+expect_deny "V3: 테넌트 없는 zed vm.start a02-z bridge_name=virbr0" "$r" no_tenant
+                    
+if [ -n "$VPC_BR" ]; then
+    M="$(max_id)"
+    p="{\"vm_id\":\"a02-a\",\"bridge_name\":\"$VPC_BR\"}"
+    expect_code "V5: alice vm.start 관리 bridge" "$(rpc "$TOK_ALICE" vm.start "$p")" -32002 "$MSG_VPC_NIC"
+    expect_code "V5: ADMIN 토큰 vm.start 관리 bridge" "$(rpc "$TOK_ADMIN" vm.start "$p")" -32002 "$MSG_VPC_NIC"
+    expect_code "V5: UDS vm.start 관리 bridge" "$(uds vm.start "$p")" -32002 "$MSG_VPC_NIC"
+    no_denied_rows "V5" "$M" vm.start
+fi
+                   
+CRIT0="$(grep -c CRITICAL "$DLOG" 2>/dev/null || true)"
+for bad in '"a b"' '"abcdefghijklmnopq"' 5 true null '["virbr0"]'; do
+    expect_code "V6: UDS vm.start bridge_name=$bad" "$(uds vm.start "{\"vm_id\":\"a02-a\",\"bridge_name\":$bad}")" -32602 "Invalid bridge name"
+done
+CRIT1="$(grep -c CRITICAL "$DLOG" 2>/dev/null || true)"
+if [ "${CRIT1:-0}" -eq "${CRIT0:-0}" ]; then pass "V6: 그 요청들의 GLib CRITICAL 줄 0"
+else fail "V6: GLib CRITICAL $(( ${CRIT1:-0} - ${CRIT0:-0} ))줄"; fi
+                                
+start_accepted "V8: 거절 직후 UDS vm.start a02-a(인자 없음)" '{"vm_id":"a02-a"}'
+                             
+for br in br-legacy virbr0 pcvnat0; do
+    expect_not_deny "V2: alice vm.start bridge_name=$br" "$(rpc "$TOK_ALICE" vm.start "{\"vm_id\":\"a02-a\",\"bridge_name\":\"$br\"}")"
+done
+expect_not_deny "V4: UDS(ADMIN) vm.start 허용 밖 bridge" "$(uds vm.start '{"vm_id":"a02-b","bridge_name":"br-mgmt"}')"
+                         
+start_accepted "V7: UDS vm.start 생략" '{"vm_id":"a02-a"}'
+start_accepted "V7: UDS vm.start bridge_name=\"\"" '{"vm_id":"a02-a","bridge_name":""}'
+
+                       
+if [ -n "$VPC_BR" ]; then
+    i=0
+    for who in alice admin uds; do
+        i=$((i + 1)); name="a02ct-vpc$i"
+        p="{\"name\":\"$name\",\"image\":\"ubuntu:22.04\",\"network_bridge\":\"$VPC_BR\"}"
+        case "$who" in
+            alice) r="$(rpc "$TOK_ALICE" container.create "$p")" ;;
+            admin) r="$(rpc "$TOK_ADMIN" container.create "$p")" ;;
+            uds)   r="$(uds container.create "$p")" ;;
+        esac
+        expect_code "C1: $who container.create 관리 bridge" "$r" -32002 "$MSG_VPC_CT"
+        if [ ! -e "$STATE/var-lib/lxc/$name" ]; then pass "C1: $who 컨테이너 폴더 없음"; else fail "C1: $who 컨테이너 폴더가 생겼다"; fi
+    done
+    expect_code "C2: UDS container.create 별칭 bridge=관리 bridge" \
+        "$(uds container.create "{\"name\":\"a02ct-vpcb\",\"image\":\"ubuntu:22.04\",\"bridge\":\"$VPC_BR\"}")" -32002 "$MSG_VPC_CT"
+    r="$(uds container.create '{"name":"a02ct-vpco","image":"ubuntu:22.04"}')"
+    if is_rpc "$r" && [ "$(emsg "$r")" != "$MSG_VPC_CT" ]; then pass "C3: subnet 이 있어도 bridge 생략은 관리 bridge 거절이 아니다"
+    else fail "C3: $(brief "$r")"; fi
+    r="$(rpc "$TOK_ALICE" container.create "{\"name\":\"a02ct-vpcr\",\"image\":\"ubuntu:22.04\",\"rootless\":false,\"network_bridge\":\"$VPC_BR\"}")"
+    if [ "$(ecode "$r")" = "-32006" ]; then pass "C4: alice rootless:false + 관리 bridge → −32006(역할 거절이 먼저)"
+    else fail "C4: 기대 −32006 — $(brief "$r")"; fi
+fi
+
+                                                                 
+                                      
+                                                                 
 sleep 1
 TOTAL="$(aq "SELECT COUNT(*) FROM audit_log WHERE id > $BASE;")"
 D="$(aq "SELECT COUNT(*) FROM audit_log WHERE id > $BASE AND username='-';")"

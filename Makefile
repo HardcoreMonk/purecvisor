@@ -266,13 +266,19 @@ COMMON_CORE_SRCS = \
 
 COMMON_SINGLE_ALLOWED_NET_SRCS = \
     src/modules/network/network_manager.c \
+    src/modules/network/network_record.c \
+    src/modules/network/pcv_qos_tenant_sweep.c \
     src/modules/network/network_qos_rules.c \
     src/modules/network/iface_guard.c \
+    src/modules/network/nm_uplink.c \
+    src/modules/network/physical_bridge_state.c \
     src/modules/network/pcv_shared_bridge.c \
     src/modules/network/network_firewall.c \
     src/modules/network/network_firewall_nft.c \
     src/modules/network/network_dhcp.c \
     src/modules/network/vpc/vpc_model.c \
+    src/modules/network/vpc/vpc_lease.c \
+    src/modules/network/vpc/vpc_nic_filter.c \
     src/modules/network/vpc/vpc_mgmt_guard.c \
     src/modules/network/vpc/vpc_policy_nft.c \
     src/modules/network/vpc/vpc_store.c \
@@ -332,6 +338,7 @@ DAEMON_COMMON_SRCS = \
     src/api/rest_transport.c \
     src/api/rest_async.c \
     src/api/rest_request.c \
+    src/api/rest_body_limit.c \
     src/api/rest_response.c \
     src/api/rest_policy.c \
     src/api/rest_client_identity.c \
@@ -371,6 +378,8 @@ DAEMON_COMMON_SRCS = \
     src/modules/dispatcher/vnc_port_xml.c \
     $(COMMON_SINGLE_ALLOWED_NET_SRCS) \
     src/modules/dispatcher/handler_storage.c \
+    src/modules/dispatcher/storage_zvol_in_use.c \
+    src/modules/dispatcher/storage_pool_in_use.c \
     src/modules/dispatcher/hw_ids.c \
     src/modules/dispatcher/host_device_scan.c \
     src/modules/dispatcher/host_device_view.c \
@@ -378,6 +387,7 @@ DAEMON_COMMON_SRCS = \
     src/modules/dispatcher/handler_monitor.c \
     src/modules/dispatcher/handler_monitor_diag.c \
     src/modules/lxc/lxc_driver.c \
+    src/modules/lxc/lxc_zfs_mount.c \
     src/modules/lxc/lxc_rollback.c \
     src/modules/lxc/lxc_clone.c \
     src/modules/lxc/lxc_volume_mount.c \
@@ -393,6 +403,7 @@ DAEMON_COMMON_SRCS = \
     src/modules/network/dpdk_manager.c \
     src/modules/network/dpdk_pmd.c \
     src/modules/network/sriov_manager.c \
+    src/modules/network/sriov_domain_pci.c \
     src/modules/storage/iscsi_manager.c \
     src/modules/storage/pcv_iscsi_node_db.c \
     src/modules/storage/pcv_lio.c \
@@ -452,6 +463,8 @@ DAEMON_COMMON_SRCS = \
     src/modules/network/nfv_manager.c \
     src/modules/network/security_group.c \
     src/modules/network/security_group_nft.c \
+    src/modules/network/security_group_events.c \
+    src/modules/network/security_group_state.c \
     src/modules/network/vm_iface.c \
     src/modules/network/vm_vnet_cache.c \
     src/modules/network/network_firewall_host.c \
@@ -512,6 +525,7 @@ TEST_COMMON_SRCS = \
     tests/test_vpc_model.c \
     tests/test_vpc_mgmt_guard.c \
     tests/test_vpc_policy.c \
+    tests/test_vpc_nic_filter.c \
     tests/test_vpc_store.c \
     tests/test_vpc_fence.c \
     tests/test_vpc_rbac.c \
@@ -550,6 +564,7 @@ TEST_COMMON_SRCS = \
     tests/test_resource_gate.c \
     tests/test_resource_domain_refs.c \
     src/modules/lxc/lxc_driver.c \
+    src/modules/lxc/lxc_zfs_mount.c \
     src/modules/lxc/lxc_rollback.c \
     src/modules/lxc/lxc_clone.c \
     src/modules/lxc/lxc_volume_mount.c \
@@ -571,6 +586,8 @@ TEST_COMMON_SRCS = \
     tests/test_zfs.c \
     tests/test_zfs_exec.c \
     src/modules/dispatcher/handler_storage.c \
+    src/modules/dispatcher/storage_zvol_in_use.c \
+    src/modules/dispatcher/storage_pool_in_use.c \
     tests/test_lio.c \
     src/modules/storage/pcv_lio.c \
     tests/test_iscsi.c \
@@ -578,9 +595,12 @@ TEST_COMMON_SRCS = \
     src/modules/storage/pcv_iscsi_node_db.c \
     tests/test_vm_manager.c \
     tests/test_rest_middleware.c \
+    tests/test_rest_body_limit.c \
+    src/api/rest_body_limit.c \
     tests/test_rest_public_render.c \
     src/api/rest_public_render.c \
     src/api/rest_login.c \
+    src/api/rest_auth_endpoints.c \
     src/api/rest_response.c \
     tests/test_rest_auth.c \
     tests/test_rpc_utils.c \
@@ -757,8 +777,11 @@ TEST_COMMON_SRCS = \
     src/modules/network/dpdk_manager.c \
     src/modules/network/dpdk_pmd.c \
     src/modules/network/sriov_manager.c \
+    src/modules/network/sriov_domain_pci.c \
     src/modules/network/security_group.c \
     src/modules/network/security_group_nft.c \
+    src/modules/network/security_group_events.c \
+    src/modules/network/security_group_state.c \
     src/modules/network/vm_iface.c \
     src/modules/network/vm_vnet_cache.c \
     src/modules/network/network_firewall_host.c \
@@ -772,12 +795,18 @@ TEST_COMMON_SRCS = \
     src/utils/pcv_tls.c \
     src/utils/pcv_secure.c \
     src/modules/network/network_manager.c \
+    src/modules/network/network_record.c \
+    src/modules/network/pcv_qos_tenant_sweep.c \
     src/modules/network/network_qos_rules.c \
     src/modules/network/iface_guard.c \
+    src/modules/network/nm_uplink.c \
+    src/modules/network/physical_bridge_state.c \
     src/modules/network/pcv_shared_bridge.c \
     src/modules/network/network_firewall.c \
     src/modules/network/network_firewall_nft.c \
     src/modules/network/vpc/vpc_model.c \
+    src/modules/network/vpc/vpc_lease.c \
+    src/modules/network/vpc/vpc_nic_filter.c \
     src/modules/network/vpc/vpc_mgmt_guard.c \
     src/modules/network/vpc/vpc_policy_nft.c \
     src/modules/network/vpc/vpc_store.c \
@@ -798,7 +827,7 @@ TEST_SRCS = \
 
 CLI_SRCS = src/cli/purecvisorctl.c src/cli/cli_rpc.c src/cli/cli_output.c src/cli/cli_backup_hostkey.c src/cli/cli_vpc_mgmt.c \
            src/cli/cli_container_guard.c src/cli/cli_container_ns.c src/cli/cli_resource.c src/cli/cli_security_close.c src/cli/cli_agent_set.c \
-           src/cli/cli_secret_echo.c src/cli/cli_vm_usb.c src/cli/cli_host_device.c src/cli/cli_monitor_diag.c src/cli/cli_iso.c src/cli/cli_auth_names.c src/cli/cli_vm_owner.c src/cli/cli_vm_config_history.c \
+           src/cli/cli_secret_echo.c src/cli/cli_port.c src/cli/cli_flags.c src/cli/cli_vm_usb.c src/cli/cli_host_device.c src/cli/cli_monitor_diag.c src/cli/cli_iso.c src/cli/cli_auth_names.c src/cli/cli_vm_owner.c src/cli/cli_vm_config_history.c \
            src/modules/lxc/lxc_volume_guard.c src/modules/lxc/lxc_mountinfo.c
 
                                
@@ -806,7 +835,7 @@ DAEMON_OBJS = $(DAEMON_SRCS:.c=.o)
 
 
 TEST_HOST_PATH_SEAM_REPLACED = src/utils/pcv_log.o src/modules/network/security_group.o
-TEST_HOST_PATH_SEAM_OBJS = tests/pcv_log_host_paths.o tests/security_group_host_paths.o
+TEST_HOST_PATH_SEAM_OBJS = tests/pcv_log_host_paths.o tests/security_group_host_paths.o tests/vpc_manager_seam.o
 TEST_OBJS   = $(filter-out src/modules/ai/self_healing.o $(TEST_HOST_PATH_SEAM_REPLACED),$(TEST_SRCS:.c=.o))
 TEST_OBJS  += tests/self_healing_policy.o
 TEST_OBJS  += $(TEST_HOST_PATH_SEAM_OBJS)
@@ -985,7 +1014,7 @@ INSPECTION_WRAPS = virDomainLookupByUUIDString virDomainGetXMLDesc virDomainIsAc
     virGetLastErrorCode
 
 $(INSPECTION_OUT)/test_vm_inspection: $(INSPECTION_SRCS) \
-    src/modules/virt/vm_inspection.h src/modules/dispatcher/handler_vm_inspect.h
+    src/modules/virt/vm_inspection.h src/modules/dispatcher/handler_vm_inspect.h FORCE
 	@mkdir -p $(INSPECTION_OUT)
 	$(CC) $(CFLAGS) -Werror -DPCV_INSPECTION_TIMEOUT_MS=100 $(INSPECTION_SRCS) \
 	    $(foreach function,$(INSPECTION_WRAPS),-Wl,--wrap=$(function)) \
@@ -1041,6 +1070,14 @@ tests/pcv_log_host_paths.o: src/utils/pcv_log.c src/utils/pcv_log.h tests/test_h
 	@echo "🔨 Compiling test host-path seam: $<"
 	$(CC) $(CFLAGS) $(TEST_HOST_PATH_SEAM_FLAGS) -c $< -o $@
 
+VPC_MANAGER_SEAM_FLAGS = -Dpcv_vpc_bridge_is_managed=pcv_seam_vpc_bridge_is_managed \
+    -Dpcv_vpc_snapshot_reverted=pcv_seam_vpc_snapshot_reverted \
+    -Dpcv_vpc_security_group_sync_vm=pcv_seam_vpc_security_group_sync_vm \
+    -Dpcv_vpc_vm_has_publish=pcv_seam_vpc_vm_has_publish
+tests/vpc_manager_seam.o: src/modules/network/vpc/vpc_manager.c
+	@echo "🔨 Compiling test seam: $<"
+	$(CC) $(CFLAGS) $(VPC_MANAGER_SEAM_FLAGS) -c $< -o $@
+
 tests/security_group_host_paths.o: src/modules/network/security_group.c tests/test_host_isolation.h
 	@echo "🔨 Compiling test host-path seam: $<"
 	$(CC) $(CFLAGS) $(TEST_HOST_PATH_SEAM_FLAGS) -c $< -o $@
@@ -1071,11 +1108,24 @@ check-server-defect-contracts: check-vnc-proxy-lifetime check-vnc-flow-control $
 	@python3 scripts/check_ova_async_result.py
 	@python3 tests/test_job_persistence_contract.py
 	@python3 tests/test_job_recovery.py
+	@python3 tests/test_vm_active_rollback.py
+	@python3 tests/test_template_history_scope.py
+	@python3 tests/test_agent_unknown_provider.py
+	@python3 tests/test_qos_tenant_get_scope.py
+	@python3 tests/test_network_qos_get_iface.py
+	@python3 tests/test_backup_replicate_verify.py
+	@python3 tests/test_storage_pool_create.py
+	@python3 tests/test_dhcp_boot_converge.py
+	@python3 tests/test_network_user_dns_refused.py
+	@python3 tests/test_network_delete_ownership.py
+	@python3 tests/test_container_env_write.py
+	@python3 tests/test_qos_foreign_iface_guard.py
 	@python3 -m pytest -q tests/test_vm_delete_job_contract.py
 	@python3 -m pytest -q tests/test_vpc_mgmt_wiring_contract.py
 	@python3 -m pytest -q tests/test_resource_wiring_contract.py
 	@python3 tests/test_usb_hostdev_contract.py
 	@python3 tests/test_host_device_contract.py
+	@python3 tests/test_cli_unknown_flags.py
 	@python3 tests/test_cli_vm_usb.py
 	@python3 tests/test_cli_host_device.py
 	@python3 tests/test_principal_names_contract.py
@@ -1094,12 +1144,14 @@ check-server-defect-contracts: check-vnc-proxy-lifetime check-vnc-flow-control $
 	@python3 tests/test_plugin_shutdown_contract.py
 	@python3 tests/test_plugin_api_export_contract.py
 	@python3 tests/test_plugin_trust_contract.py
+	@python3 tests/test_daemon_args.py
 	@python3 tests/test_vm_diag_contract.py
 	@python3 tests/test_cli_monitor_diag.py
 	@python3 tests/test_prom_registry_contract.py
 	@python3 tests/test_prom_names_contract.py
 	@python3 tests/test_prom_exposition_contract.py
 	@python3 tests/test_prom_label_escape_contract.py
+	@python3 tests/test_config_backup_result.py
 
 
 
@@ -1111,12 +1163,14 @@ check-dpdk-owned-lifecycle:
 	@python3 tests/test_vm_start_capacity.py
 	@python3 tests/test_vm_start_admission.py
 	@python3 tests/test_vm_start_pm_wakeup.py
+	@python3 tests/test_vpc_nic_filter.py
+	@python3 tests/test_vm_start_bridge_gate.py
 
                                                          
                                                           
 test-auto: test_runner $(AUDIT_STARTUP_TEST_BIN) check-q35-hotplug-xml
 	@echo "🧪 Running automated g_test_* suite (host OVS mutation excluded)..."
-	@sudo ./$(TEST_BIN) -v -s /dpdk/bridge_delete/idempotent > test_results.txt 2>&1; \
+	@bash scripts/run_root_in_private_ns.sh ./$(TEST_BIN) -v -s /dpdk/bridge_delete/idempotent > test_results.txt 2>&1; \
 	 status=$$?; \
 	 cat test_results.txt; \
 	 exit $$status
@@ -1132,7 +1186,7 @@ check-q35-hotplug-xml:
 
 test-tap: test_runner
 	@echo "🧪 Running g_test_* suite (TAP output)..."
-	@sudo ./$(TEST_BIN) --tap > test_results_tap.txt 2>&1; \
+	@bash scripts/run_root_in_private_ns.sh ./$(TEST_BIN) --tap > test_results_tap.txt 2>&1; \
 	 status=$$?; \
 	 cat test_results_tap.txt; \
 	 exit $$status
@@ -1162,7 +1216,7 @@ test-vpc-cli-live:
 memcheck: test_runner
 	@echo "🔍 Running Valgrind on test suite..."
 	@command -v valgrind >/dev/null || { echo "❌ valgrind 미설치 (sudo apt-get install valgrind)"; exit 1; }
-	@sudo env G_SLICE=always-malloc G_DEBUG=gc-friendly valgrind \
+	@bash scripts/run_root_in_private_ns.sh env G_SLICE=always-malloc G_DEBUG=gc-friendly valgrind \
 		--leak-check=full \
 		--show-leak-kinds=all \
 		--errors-for-leak-kinds=definite \
@@ -1252,7 +1306,7 @@ UI_MODULES = $(UI_DIR)/modules/endpoints.js $(UI_DIR)/modules/api.js $(UI_DIR)/m
     $(UI_DIR)/modules/monitor-vmdiag.js \
     $(UI_DIR)/modules/vm.js $(UI_DIR)/modules/vm-console.js $(UI_DIR)/modules/vm-config-history.js $(UI_DIR)/modules/vm-lifecycle.js \
     $(UI_DIR)/modules/vm-guest.js \
-    $(UI_DIR)/modules/container.js $(UI_DIR)/modules/network.js $(UI_DIR)/modules/vpc.js \
+    $(UI_DIR)/modules/container.js $(UI_DIR)/modules/fw-ports.js $(UI_DIR)/modules/network.js $(UI_DIR)/modules/vpc.js \
     $(UI_DIR)/modules/storage.js \
     $(UI_DIR)/modules/host-devices.js \
     $(UI_DIR)/modules/help.js \
@@ -1615,10 +1669,16 @@ check-rpc-param-contract:
 	@python3 scripts/tests/test_contract_data.py
 	@python3 scripts/tests/test_gate_acceptance.py
 
-check-json-ingress:
+check-json-ingress: check-rpc-string-getter
 	@echo "🛡  Running JSON 파싱 초크포인트 게이트..."
 	@python3 scripts/check_json_ingress.py
 	@python3 scripts/tests/test_json_ingress.py
+
+.PHONY: check-rpc-string-getter
+check-rpc-string-getter:
+	@python3 scripts/check_rpc_string_getter.py --self-test
+	@python3 scripts/check_rpc_string_getter.py
+	@python3 scripts/tests/test_rpc_string_getter.py
 
 check-safety-controls:
 	@echo "🛟 Running 안전통제 효과 테스트 레지스트리 게이트..."
@@ -1678,7 +1738,20 @@ check-mainloop-reach:
 	@python3 scripts/check_mainloop_reach.py
 	@python3 scripts/tests/test_mainloop_reach.py
 
-check-file-size-ratchet:
+
+.PHONY: check-surface-ratchet
+check-surface-ratchet:
+	@if [ -f scripts/check_surface_ratchet.py ]; then \
+		python3 scripts/check_surface_ratchet.py && \
+		python3 scripts/tests/test_surface_ratchet.py -q && \
+		python3 scripts/tests/test_lsm_known_tools_contract.py -q; \
+	elif grep -q '^## 안정화 방침 (' AGENTS.md 2>/dev/null; then \
+		echo "[surface-ratchet] FAIL: 안정화 방침이 적용 중인데 scripts/check_surface_ratchet.py가 없다" >&2; exit 1; \
+	else \
+		echo "[surface-ratchet] 개발 전용 게이트 — 이 트리에는 없다"; \
+	fi
+
+check-file-size-ratchet: check-surface-ratchet
 	@python3 scripts/check_file_size_ratchet.py --self-test
 	@python3 scripts/check_file_size_ratchet.py
 
@@ -1688,6 +1761,7 @@ check-cors-anchor:
 	@python3 scripts/tests/test_cors_anchor.py
 	@python3 tests/test_rest_cleanup_init_contract.py
 	@python3 tests/test_rest_segs_bounds_contract.py
+	@prlimit --core=1:1 python3 tests/test_security_decisions.py
 
 check-secret-logging:
 	@echo "🔒 Running 감사 로그 자격증명 마스킹 게이트 (Wave A / A09·V14·V16)..."
@@ -1699,7 +1773,7 @@ check-ssrf-guard:
 	@python3 scripts/check_ssrf_guard.py
 	@python3 scripts/tests/test_ssrf_guard.py
 
-check-grpc-authz:
+check-grpc-authz: inspection-candidate-test
 	@echo "🔐 Running gRPC 인증/RBAC 게이트 (Wave B / A01·V8)..."
 	@python3 scripts/check_grpc_authz.py
 	@python3 scripts/tests/test_grpc_authz.py
@@ -1755,6 +1829,7 @@ check-security-headers:
 	@echo "🛡  Running /ui 정적 응답 보안 헤더 게이트 (Q-1 / A05)..."
 	@python3 scripts/check_security_headers.py
 	@python3 scripts/tests/test_security_headers.py
+	@python3 scripts/tests/test_gate_strength.py
 
 check-password-policy:
 	@echo "🔑 Running user-create 비밀번호 복잡도 정책 게이트 (Q-2 / A07)..."
@@ -1769,9 +1844,12 @@ check-ws-token-url:
 
 check-vnc-proxy-lifetime:
 	@python3 tests/test_vnc_proxy_lifetime.py
+	@python3 tests/test_vnc_proxy_lifetime.py --sanitize
+	@python3 tests/test_vnc_proxy_lifetime.py --mutations
 
 check-vnc-flow-control:
 	@python3 tests/test_vnc_flow_control.py
+	@python3 tests/test_vnc_flow_control.py --sanitize
 	@python3 tests/test_vnc_flow_control.py --mutations
 	@node --test tests/ui/vnc-flow.test.mjs tests/ui/vnc-console-race.test.mjs
 
@@ -1827,6 +1905,7 @@ check-deb-supply-chain:
 	@echo "🚚 Running deb 산출물 공급망 계약 게이트 (A03)..."
 	@python3 scripts/check_deb_supply_chain.py
 	@python3 scripts/tests/test_deb_supply_chain.py
+	@python3 scripts/tests/test_deb_requires_libcap.py
 	@python3 scripts/check_ui_asset_manifest.py
 	@python3 scripts/tests/test_ui_asset_manifest.py
 	@bash tests/integration/test_maintenance_page_helper.sh
@@ -1931,6 +2010,8 @@ check-single-ui-surface:
 	@bash tests/integration/test_single_ui_surface.sh
 	@bash tests/integration/test_vm_disk_usage_surface.sh
 	@python3 scripts/tests/test_single_ui_surface.py
+	@python3 tests/test_unregistered_vpc_bridge.py
+	@python3 tests/test_vm_dash_name.py
                                                                      
 	@python3 scripts/check_help_counts.py --self-test
 	@python3 scripts/check_help_counts.py
@@ -1986,7 +2067,7 @@ coverage:
 	$(MAKE) clean
 	$(MAKE) CFLAGS_EXTRA="--coverage" LDFLAGS_EXTRA="--coverage" test_runner
 	@echo "🧪 Running tests with coverage..."
-	@sudo ./$(TEST_BIN) -v > /dev/null 2>&1 || true
+	@bash scripts/run_root_in_private_ns.sh ./$(TEST_BIN) -v > /dev/null 2>&1 || true
 	@echo "📈 Generating coverage report..."
 	@mkdir -p $(COV_DIR)
 	@gcov -o . $(DAEMON_SRCS) 2>/dev/null | grep -A1 "File 'src/" | head -60

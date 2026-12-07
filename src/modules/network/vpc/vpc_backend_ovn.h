@@ -43,4 +43,7 @@ gboolean pcv_vpc_ovn_sync_policy(JsonObject *vpc,
                                  gboolean quarantine,
                                  GError **error);
 
+#define PCV_VPC_SG_STATE_UNKNOWN_MESSAGE \
+    "Security Group 상태를 DB 에서 읽지 못해 OVN ACL 을 바꾸지 않습니다. DB 를 고친 뒤 데몬을 재시작하세요"
+
 G_END_DECLS

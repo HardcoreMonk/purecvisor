@@ -215,14 +215,25 @@
   function last() { return LAST; }
 
                                                                 
-  var THR = null, THR_AT = 0;
+
+  var THR = null, THR_AT = 0, THR_RX = 0, THR_PUSHED = null;
   function throttledFetch(minGapMs) {
     var now = Date.now();
     if (minGapMs && now - THR_AT < minGapMs) return Promise.resolve(null);
     THR_AT = now;
-    return fetchDiag().then(function (d) { THR = d; return d; });
+    return fetchDiag().then(function (d) { THR = d; THR_RX = Date.now(); return d; });
   }
   function throttledLast() { return THR; }
+
+  var RECENT_MS = 60000;
+
+  function pushCpuSeries(vms) {
+    if (!THR || THR === THR_PUSHED || Date.now() - THR_RX > RECENT_MS || !vms || !vms.length || !PCV.metrics) return;
+    THR_PUSHED = THR;
+    vms.forEach(function (v) { PCV.metrics.push('vm.' + v.name + '.cpu', opsCpu(v, THR).pct); });
+  }
+
+  function recentCpu(v) { return THR && Date.now() - THR_RX <= RECENT_MS ? opsCpu(v, THR).pct : null; }
 
   function dashCells(v) { return { cpu: opsCpu(v, THR), mem: opsMem(v, THR) }; }
 
@@ -566,7 +577,7 @@
   }
 
   PCV.vmdiag = {
-    fetch: fetchDiag, refresh: refresh, last: last, throttledFetch: throttledFetch, throttledLast: throttledLast, dashCells: dashCells, legacyVms: legacyVms, opsMem: opsMem, opsCpu: opsCpu, opsRows: opsRows, opsMemCell: opsMemCell,
+    fetch: fetchDiag, refresh: refresh, last: last, throttledFetch: throttledFetch, throttledLast: throttledLast, dashCells: dashCells, pushCpuSeries: pushCpuSeries, recentCpu: recentCpu, legacyVms: legacyVms, opsMem: opsMem, opsCpu: opsCpu, opsRows: opsRows, opsMemCell: opsMemCell,
     countText: countText, countOrNull: countOrNull, vmRunSegment: vmRunSegment,
     overviewSection: overviewSection, allocationCard: allocationCard, vmTable: vmTable, rollupSegment: rollupSegment,
     statusLine: statusLine, storageMemCards: storageMemCards, reasonText: reasonText, hintSentence: hintSentence,

@@ -278,7 +278,7 @@ def be_read_re(var):
                                                                     
                                                                           
     return re.compile(r'(?:json_object_\w*member\w*|_json_\w+_member|_string_member|_int_member'
-                      r'|pcv_rpc_params_get_(?:string|bool))\(\s*'
+                      r'|pcv_rpc_params_get_(?:string|opt_string|bool))\(\s*'
                       + re.escape(var) + r'\s*,\s*"([a-z0-9_]+)"')
 
 
@@ -369,7 +369,7 @@ ENVELOPE_KEYS = {"jsonrpc", "id", "method", "params"}
 C_CONTROL = {"if", "while", "for", "switch", "return", "sizeof", "do", "else"}
 PARAM_SAFE_CALLEES = {"_get_param", "_wipe_json_string_member",
                       "_string_member", "_int_member",
-                      "pcv_rpc_params_get_string", "pcv_rpc_params_get_bool",
+                      "pcv_rpc_params_get_string", "pcv_rpc_params_get_opt_string", "pcv_rpc_params_get_bool",
                       "g_return_if_fail", "g_return_val_if_fail",
                       "g_assert", "g_assert_nonnull", "g_assert_true"}
 
@@ -1090,8 +1090,9 @@ def self_test():
         print("[SELF-TEST FAIL] _json_*_member 판독기 추출 실패")
         ok = False
                                                              
-    typed = 'pcv_rpc_params_get_string(params, "hwaddr"); pcv_rpc_params_get_bool(params, "readonly", TRUE, &ro);'
-    if set(be_read_re("params").findall(typed)) != {"hwaddr", "readonly"} or forwards_params(typed):
+    typed = ('pcv_rpc_params_get_string(params, "hwaddr"); pcv_rpc_params_get_bool(params, "readonly", TRUE, &ro);'
+             ' pcv_rpc_params_get_opt_string(params, "ipv6_prefix", NULL, &v6);')
+    if set(be_read_re("params").findall(typed)) != {"hwaddr", "readonly", "ipv6_prefix"} or forwards_params(typed):
         print("[SELF-TEST FAIL] pcv_rpc_params_get_* 판독기 추출 실패 또는 params 전달로 오인")
         ok = False
 

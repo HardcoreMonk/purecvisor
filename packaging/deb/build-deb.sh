@@ -91,10 +91,20 @@ stage_ui_manifest_assets() {
 }
 
                                                            
+require_libcap() {
+    local needed
+    needed="$(LC_ALL=C readelf -d "$1")" || { echo "[deb] ERROR: $1 의 의존 목록을 읽지 못함(readelf)"; return 1; }
+    grep -q 'NEEDED.*\[libcap\.so\.' <<<"$needed" || {
+        echo "[deb] ERROR: $1 이 libcap 없이 빌드됨 — libcap 개발 패키지(libcap-dev) 설치 후 'make clean && make release'"
+        return 1
+    }
+}
+
 for b in bin/purecvisorsd bin/pcvctl; do
     [ -x "$b" ] || { echo "[deb] ERROR: $b 없음 — 먼저 'make release' 실행"; exit 1; }
 done
 [ -f ui/app.bundle.js ] || { echo "[deb] ERROR: ui/app.bundle.js 없음 — 먼저 'make ui-bundle'"; exit 1; }
+require_libcap bin/purecvisorsd
 
                                                               
 mkdir -p "$STAGE/DEBIAN" \

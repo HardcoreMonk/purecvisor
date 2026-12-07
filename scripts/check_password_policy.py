@@ -25,6 +25,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 sys.path.insert(0, str(Path(__file__).resolve().parent))
 from check_cors_anchor import strip_comments              
+from gate_structure import guard_violations
 
 TARGET_REL = "src/modules/dispatcher/handler_auth.c"
 TARGET = ROOT / TARGET_REL
@@ -70,6 +71,9 @@ def main(argv=None) -> int:
     text = target.read_text(errors="replace")
     has_call, found = scan_text(text)
 
+    _, weakened = guard_violations(text, "pcv_validate_password_complexity", must_end=r"return\s*;",
+                                   must_contain=(r"\bpure_uds_server_send_response\s*\(", r"\bPURE_RPC_ERR_INVALID_PARAMS\b"))
+
     print(f"[check-password-policy] handle_auth_user_create "
           f"{'발견' if found else '미발견'} / 복잡도 검증 호출 "
           f"{'예' if has_call else '아니오'}")
@@ -82,7 +86,11 @@ def main(argv=None) -> int:
         print(f"[FAIL] handle_auth_user_create 가 {REQUIRED_CALL} 를 호출하지 않음 "
               "— 생성 경로 비밀번호 강도 정책 미집행(A07 회귀)", file=sys.stderr)
         return 1
-    print("[PASS] handle_auth_user_create 가 pcv_validate_password_complexity 호출")
+    if weakened:
+        for item in weakened:
+            print(f"[FAIL] {rel}: {item}", file=sys.stderr)
+        return 1
+    print("[PASS] handle_auth_user_create 가 pcv_validate_password_complexity 의 거부 결과를 응답하고 돌아간다")
     return 0
 
 

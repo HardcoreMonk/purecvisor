@@ -308,6 +308,16 @@ pcv_rbac_issue_tokens(const gchar *username,
                       gchar      **out_refresh_token,
                       GError     **error)
 {
+    return pcv_rbac_issue_tokens_from(username, expected_identity_nonce, NULL, out_refresh_token, error);
+}
+
+gchar *
+pcv_rbac_issue_tokens_from(const gchar *username,
+                           const gchar *expected_identity_nonce,
+                           const gchar *client_ip,
+                           gchar      **out_refresh_token,
+                           GError     **error)
+{
     g_return_val_if_fail(username && *username, NULL);
 
     sqlite3 *db = pcv_rbac_db_lock();
@@ -345,7 +355,7 @@ pcv_rbac_issue_tokens(const gchar *username,
             *out_refresh_token = refresh;
         PCV_LOG_INFO(RBAC_LOG_DOM, "User '%s' authenticated (v2, refresh=%s)",
                      username, out_refresh_token ? "yes" : "no");
-        pcv_audit_log(username, "auth.login", username, "ok", 0, 0, NULL);
+        pcv_audit_log(username, "auth.login", username, "ok", 0, 0, client_ip);
     } else {
         g_free(refresh);
     }

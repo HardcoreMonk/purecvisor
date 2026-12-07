@@ -53,6 +53,8 @@
 #define PURECVISOR_NETWORK_DHCP_H
 
 #include <glib.h>
+#include <json-glib/json-glib.h>
+#include "api/uds_server.h"
 
 G_BEGIN_DECLS
 
@@ -114,6 +116,10 @@ gboolean network_dhcp_start_ex(const gchar *bridge_name,
    
 gboolean network_dhcp_stop(const gchar *bridge_name,
                            GError     **error);
+
+gboolean network_dhcp_converge_on_boot(const gchar *bridge_name,
+                                       const gchar *cidr,
+                                       GError     **error);
 
    
                                                                       
@@ -183,6 +189,9 @@ gboolean network_dhcp_reserve_overlay_ip(const gchar *ep_name,
    
 gboolean network_dhcp_release_overlay_ip(const gchar *ep_name,
                                           GError     **error);
+
+gboolean network_dhcp_refuse_user_dns(const gchar *mode, JsonObject *params, const gchar *rpc_id,
+                                      UdsServer *server, GSocketConnection *connection);
 
 G_END_DECLS
 

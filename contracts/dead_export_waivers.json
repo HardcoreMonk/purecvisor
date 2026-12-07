@@ -570,5 +570,18 @@
     "evidence": [
       "tests/test_uring.c"
     ]
+  },
+  "pcv_jwt_token_id": {
+    "reason": "호출처는 구현 헤더 src/api/vnc_proxy.h(ws_server.c에 포함)인데 게이트는 .c만 센다.",
+    "evidence": [
+      "tests/fixtures/vnc_flow_control.c",
+      "tests/fixtures/vnc_proxy_lifetime.c"
+    ]
+  },
+  "pcv_network_rundir_set_for_test": {
+    "reason": "네트워크 런타임 디렉터리를 시험용 경로로 바꾸는 테스트 전용 주입점이다. 프로덕션 호출자 없음이 의도다.",
+    "evidence": [
+      "tests/test_network.c"
+    ]
   }
 }

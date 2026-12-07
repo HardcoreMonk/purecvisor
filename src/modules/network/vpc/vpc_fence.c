@@ -16,6 +16,7 @@
                                                                   
                                                         
    
+#include "../security_group.h"
 #include "vpc_fence.h"
 
 #include "vpc_backend_ovn.h"
@@ -91,11 +92,32 @@ _unquarantine_first(JsonArray *vpcs, guint count, const gchar *skip_vpc_id)
                                                                              
                                                       
 gboolean
+pcv_vpc_fence_ovn_held(JsonArray *vpcs)
+{
+    if (!pcv_security_group_state_unknown()) return FALSE;
+    for (guint i = 0; vpcs && i < json_array_get_length(vpcs); i++)
+        if (_vpc_is_ovn(json_array_get_object_element(vpcs, i))) return TRUE;
+    return FALSE;
+}
+
+gboolean
+pcv_vpc_fence_resource_held(JsonObject *resource)
+{
+    return pcv_security_group_state_unknown() &&
+        g_strcmp0(json_object_get_string_member_with_default(resource, "backend", "linux"), "ovn") == 0;
+}
+
+gboolean
 pcv_vpc_fence_quarantine(PcvVpcStore *store, const gchar *skip_vpc_id, GError **error)
 {
     g_autoptr(JsonArray) vpcs = pcv_vpc_store_list_vpcs(store, NULL, error);
     if (!vpcs) return FALSE;
     guint length = json_array_get_length(vpcs);
+    for (guint i = 0; pcv_security_group_state_unknown() && i < length; i++) {
+        if (!_vpc_quarantine_applies(json_array_get_object_element(vpcs, i), skip_vpc_id)) continue;
+        g_set_error_literal(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE, PCV_VPC_SG_STATE_UNKNOWN_MESSAGE);
+        return FALSE;
+    }
     for (guint i = 0; i < length; i++) {
         JsonObject *vpc = json_array_get_object_element(vpcs, i);
         if (!_vpc_quarantine_applies(vpc, skip_vpc_id) ||
@@ -176,6 +198,23 @@ pcv_vpc_fence_policy_sync_failed(PcvVpcStore *store, const gchar *vpc_id, const 
     pcv_vpc_fence_ovn_failed_edges_down(degraded);
 }
 
+gboolean
+pcv_vpc_fence_security_group_sync(PcvVpcStore *store, const gchar *vpc_id, GError **error)
+{
+    if (pcv_security_group_state_unknown()) {
+        g_set_error_literal(error, PCV_VPC_ERROR, PCV_VPC_ERROR_STATE, PCV_VPC_SG_STATE_UNKNOWN_MESSAGE);
+        return FALSE;
+    }
+    g_autoptr(JsonObject) vpc = pcv_vpc_store_get_vpc(store, vpc_id, NULL, error);
+    g_autoptr(JsonArray) attachments = vpc
+        ? pcv_vpc_store_list_attachments(store, vpc_id, NULL, error) : NULL;
+    const gboolean ok = vpc && attachments && pcv_vpc_ovn_set_quarantine(vpc, TRUE, error) &&
+        pcv_vpc_ovn_sync_policy(vpc, attachments, FALSE, error);
+    if (!ok && vpc)
+        pcv_vpc_fence_policy_sync_failed(store, vpc_id, error ? *error : NULL);
+    return ok;
+}
+
 void
 pcv_vpc_fence_release(PcvVpcStore *store, const gchar *keep_vpc_id)
 {
@@ -221,6 +260,10 @@ pcv_vpc_fence_reconcile_ovn_begin(PcvVpcStore *store, JsonArray *vpcs,
         JsonObject *vpc = json_array_get_object_element(vpcs, i);
         if (!_vpc_is_ovn(vpc)) continue;
         const gchar *id = json_object_get_string_member(vpc, "id");
+        if (pcv_security_group_state_unknown()) {
+            PCV_LOG_WARN("VPC", "OVN VPC %s 는 건드리지 않음: %s", id, PCV_VPC_SG_STATE_UNKNOWN_MESSAGE);
+            continue;
+        }
         g_autoptr(GError) stage_error = NULL;
         gboolean ok = !_vpc_quarantine_applies(vpc, NULL) ||
             pcv_vpc_ovn_set_quarantine(vpc, TRUE, &stage_error);
@@ -239,6 +282,7 @@ pcv_vpc_fence_reconcile_ovn_clear(PcvVpcStore *store, GHashTable *failed, GError
 {
     g_autoptr(JsonArray) vpcs = pcv_vpc_store_list_vpcs(store, NULL, error);
     if (!vpcs) return FALSE;
+    if (pcv_vpc_fence_ovn_held(vpcs)) return TRUE;
     for (guint i = 0; i < json_array_get_length(vpcs); i++) {
         JsonObject *vpc = json_array_get_object_element(vpcs, i);
         const gchar *id = json_object_get_string_member(vpc, "id");

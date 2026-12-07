@@ -26,6 +26,7 @@
 
                                                              
    
+
 import os
 import subprocess
 import sys
@@ -35,7 +36,7 @@ from pathlib import Path
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 from check_deb_apparmor import (              
     check_postinst, check_postrm, check_helper, extract_generated,
-    check_profile, apparmor_action, purge_block,
+    check_profile, daemon_profile_rules, strip_comments, apparmor_action, purge_block,
     ROOT, BUILD_REL, HELPER_REL, PROFILE_REL, APROF, DISLINK, FCLINK,
 )
 
@@ -426,6 +427,92 @@ def test_real_profile_without_pcvctl_rule_fails():
     src = PROFILE.read_text()
     rc, out = _run(profile_text=_mutate(src, "  /usr/local/bin/pcvctl           Ux,\n", ""))
     assert rc == 1 and "불변식8" in out and "pcvctl" in out, out
+
+
+NMCLI_RULE = "  /{usr/,}bin/nmcli               Ux,"
+
+def test_profile_networkmanager_write_rule_and_counterfactual():
+
+    src = PROFILE.read_text()
+    assert check_profile(src) == []
+    for rule in ("  /etc/NetworkManager/conf.d/      rw,\n",
+                 "  /etc/NetworkManager/conf.d/90-purecvisor-dedicated-uplinks.conf* rw,\n",
+                 "  owner /etc/NetworkManager/** w,\n",
+                 "  /etc/NetworkManager/NetworkManager.conf wk,\n"):
+        bad = check_profile(_mutate(src, NMCLI_RULE, rule + NMCLI_RULE))
+        assert any("불변식9" in b for b in bad), (rule, bad)
+    for harmless in ("  # /etc/NetworkManager/conf.d/      rw,\n",
+                     "  /etc/NetworkManager/ r,\n",
+                     "  deny /etc/NetworkManager/** w,\n"):
+        assert check_profile(_mutate(src, NMCLI_RULE, harmless + NMCLI_RULE)) == [], harmless
+
+def test_real_profile_with_networkmanager_write_rule_fails():
+    src = PROFILE.read_text()
+    rc, out = _run(profile_text=_mutate(
+        src, NMCLI_RULE, "  /etc/NetworkManager/conf.d/      rw,\n" + NMCLI_RULE))
+    assert rc == 1 and "불변식9" in out and "/etc/NetworkManager/conf.d/" in out, out
+
+def test_profile_nmcli_rule_and_counterfactual():
+
+    src = PROFILE.read_text()
+    assert check_profile(src) == []
+    assert any("불변식10" in b for b in check_profile(_mutate(src, NMCLI_RULE, "  # removed")))
+    assert any("불변식10" in b for b in check_profile(_mutate(src, NMCLI_RULE, "  # " + NMCLI_RULE.strip())))
+
+def test_real_profile_without_nmcli_rule_fails():
+    src = PROFILE.read_text()
+    rc, out = _run(profile_text=_mutate(src, NMCLI_RULE, "  # removed"))
+    assert rc == 1 and "불변식10" in out and "nmcli" in out, out
+
+SYSTEMCTL_RULE = "  /{usr/,}bin/systemctl           Ux,"
+
+PROFILE_END = "\n}\n"
+
+def test_profile_systemctl_rule_and_counterfactual():
+
+    src = PROFILE.read_text()
+    assert check_profile(src) == []
+    assert any("불변식11" in b for b in check_profile(_mutate(src, SYSTEMCTL_RULE, "  # removed")))
+    assert any("불변식11" in b for b in check_profile(_mutate(src, SYSTEMCTL_RULE, "  # " + SYSTEMCTL_RULE.strip())))
+
+def test_real_profile_without_systemctl_rule_fails():
+    src = PROFILE.read_text()
+    rc, out = _run(profile_text=_mutate(src, SYSTEMCTL_RULE, "  # removed"))
+    assert rc == 1 and "불변식11" in out and "systemctl" in out, out
+
+def test_profile_read_rules_must_sit_in_the_daemon_block():
+
+    src = PROFILE.read_text()
+    assert src.endswith(PROFILE_END), "profile must end with the daemon block's closing brace"
+    for rule, tag in ((NMCLI_RULE, "불변식10"), (SYSTEMCTL_RULE, "불변식11")):
+        removed = _mutate(src, rule, "  # moved")
+        other_profile = removed + "\nprofile pcv-other /usr/local/bin/pcv-other {\n" + rule + "\n}\n"
+        nested = removed[:-len(PROFILE_END)] + "\n  profile pcv-child {\n  " + rule + "\n  }\n}\n"
+        for name, mutated in (("other profile block", other_profile), ("nested block", nested)):
+            bad = check_profile(mutated)
+            assert any(tag in b for b in bad), (name, rule, bad)
+            rc, out = _run(profile_text=mutated)
+            assert rc == 1 and tag in out, (name, out)
+
+def test_daemon_profile_rules_extraction():
+
+    text = strip_comments(
+        "abi <abi/4.0>,\n"
+        "/usr/local/bin/purecvisorsd {\n"
+        "  /{usr/,}bin/inside Ux,   # 경로 교대는 블록 머리가 아니다\n"
+        "  profile child {\n"
+        "    /bin/nested Ux,\n"
+        "  }\n"
+        "  /bin/after-nested Ux,\n"
+        "}\n"
+        "profile other /usr/bin/other {\n"
+        "  /bin/elsewhere Ux,\n"
+        "}\n")
+    rules = daemon_profile_rules(text)
+    assert "/{usr/,}bin/inside" in rules and "/bin/after-nested" in rules, rules
+    assert "/bin/nested" not in rules and "/bin/elsewhere" not in rules and "abi" not in rules, rules
+    real = daemon_profile_rules(strip_comments(PROFILE.read_text()))
+    assert "/{usr/,}bin/nmcli" in real and "/{usr/,}bin/systemctl" in real and "/usr/local/bin/pcvctl" in real
 
 def test_gate_constants_match_adr():
                                                     

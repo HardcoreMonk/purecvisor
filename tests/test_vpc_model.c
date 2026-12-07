@@ -8,8 +8,10 @@
                                              
    
 #include <glib.h>
+#include <glib/gstdio.h>
 #include <string.h>
 
+#include "modules/network/vpc/vpc_lease.h"
 #include "modules/network/vpc/vpc_model.h"
 
 static void
@@ -139,6 +141,95 @@ test_vpc_dnsmasq_conf_arg_is_single_equals_option(void)
 }
 
                                                                       
+static void
+test_vpc_dnsmasq_base_config_serves_static_leases_only(void)
+{
+    g_autofree gchar *conf = pcv_vpc_dnsmasq_base_config("pcvs123", "/run/p.pid", "/run/p.leases",
+        "10.20.0.10", "255.255.255.0", "10.20.0.1");
+    g_assert_cmpstr(conf, ==,
+        "bind-interfaces\ninterface=pcvs123\nexcept-interface=lo\n"
+        "pid-file=/run/p.pid\ndhcp-leasefile=/run/p.leases\n"
+        "dhcp-range=10.20.0.10,static,255.255.255.0,12h\n"
+        "dhcp-authoritative\n"
+        "dhcp-option=option:router,10.20.0.1\n"
+        "dhcp-option=option:dns-server,10.20.0.1\n");
+}
+
+static void
+test_vpc_lease_filter_keeps_only_current_pairs(void)
+{
+    g_autoptr(GHashTable) pairs = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(pairs, "10.20.0.10", "02:aa:00:00:00:10");
+    g_hash_table_insert(pairs, "10.20.0.11", "02:aa:00:00:00:11");
+
+    g_autofree gchar *stale = pcv_vpc_lease_filter(
+        "0 02:bb:00:00:00:99 10.20.0.10 old *\n"
+        "0 02:aa:00:00:00:11 10.20.0.11 web 01:02:aa:00:00:00:11\n", pairs);
+    g_assert_cmpstr(stale, ==, "0 02:aa:00:00:00:11 10.20.0.11 web 01:02:aa:00:00:00:11\n");
+
+    g_autofree gchar *mixed = pcv_vpc_lease_filter(
+        "1795800000 02:cc:00:00:00:01 10.20.0.50 * *\n"
+        "0 02:aa:00:00:00:11 10.20.0.10 * *\n"
+        "0 02:AA:00:00:00:10 10.20.0.10 * *\n", pairs);
+    g_assert_cmpstr(mixed, ==, "0 02:AA:00:00:00:10 10.20.0.10 * *\n");
+
+    static const gchar *other =
+        "duid 00:01:00:01:2c:11:22:33:02:aa:00:00:00:10\n"
+        "1795800000 12345678 fd00::10 host 00:01\n"
+        "not a lease line\n"
+        "0 02:bb:00:00:00:99 not-an-address * *\n"
+        "0 02:bb:00:00:00:99\n"
+        "x 02:bb:00:00:00:99 10.20.0.10 * *\n"
+        "\n";
+    g_autofree gchar *kept = pcv_vpc_lease_filter(other, pairs);
+    g_assert_cmpstr(kept, ==, other);
+
+    g_autofree gchar *empty = pcv_vpc_lease_filter("", pairs);
+    g_assert_cmpstr(empty, ==, "");
+
+    g_autofree gchar *tail = pcv_vpc_lease_filter("0 02:aa:00:00:00:10 10.20.0.10 * *", pairs);
+    g_assert_cmpstr(tail, ==, "0 02:aa:00:00:00:10 10.20.0.10 * *");
+
+    g_autoptr(GHashTable) none = g_hash_table_new(g_str_hash, g_str_equal);
+    g_autofree gchar *cleared = pcv_vpc_lease_filter(
+        "duid 00:01\n0 02:aa:00:00:00:10 10.20.0.10 * *\n", none);
+    g_assert_cmpstr(cleared, ==, "duid 00:01\n");
+}
+
+static void
+test_vpc_lease_prune_file(void)
+{
+    g_autofree gchar *dir = g_dir_make_tmp("pcv-vpc-lease-XXXXXX", NULL);
+    g_assert_nonnull(dir);
+    g_autofree gchar *path = g_build_filename(dir, "t.leases", NULL);
+    g_autoptr(GHashTable) pairs = g_hash_table_new(g_str_hash, g_str_equal);
+    g_hash_table_insert(pairs, "10.20.0.10", "02:aa:00:00:00:10");
+    g_autoptr(GError) error = NULL;
+
+    g_assert_true(pcv_vpc_lease_prune_file(path, pairs, &error));
+    g_assert_no_error(error);
+    g_assert_false(g_file_test(path, G_FILE_TEST_EXISTS));
+
+    g_assert_true(g_file_set_contents(path,
+        "0 02:bb:00:00:00:99 10.20.0.10 * *\n0 02:aa:00:00:00:10 10.20.0.10 * *\n", -1, NULL));
+    g_assert_true(pcv_vpc_lease_prune_file(path, pairs, &error));
+    g_assert_no_error(error);
+    g_autofree gchar *after = NULL;
+    g_assert_true(g_file_get_contents(path, &after, NULL, NULL));
+    g_assert_cmpstr(after, ==, "0 02:aa:00:00:00:10 10.20.0.10 * *\n");
+
+    GStatBuf first, second;
+    g_assert_cmpint(g_stat(path, &first), ==, 0);
+    g_assert_true(pcv_vpc_lease_prune_file(path, pairs, &error));
+    g_assert_cmpint(g_stat(path, &second), ==, 0);
+    g_assert_cmpuint(first.st_ino, ==, second.st_ino);
+
+    g_assert_false(pcv_vpc_lease_prune_file(dir, pairs, &error));
+    g_assert_nonnull(error);
+
+    g_assert_cmpint(g_unlink(path), ==, 0);
+    g_assert_cmpint(g_rmdir(dir), ==, 0);
+}
                                                                 
 static void
 test_vpc_libvirt_metadata_payload_has_no_self_namespace(void)
@@ -165,7 +256,7 @@ static void
 test_vpc_interface_xml_is_valid_for_attach_and_detach(void)
 {
     g_autofree gchar *xml = pcv_vpc_interface_xml(
-        "02:aa:bb:cc:dd:ee", "pcvs-test", 1500);
+        "02:aa:bb:cc:dd:ee", "pcvs-test", 1500, "10.20.0.10");
 
     g_assert_nonnull(strstr(xml, "<interface type='bridge'>"));
     g_assert_nonnull(strstr(xml, "<mac address='02:aa:bb:cc:dd:ee'/>"));
@@ -187,6 +278,9 @@ test_vpc_model_register(void)
     g_test_add_func("/vpc/model/source_union", test_vpc_source_union_detects_full_public_access);
     g_test_add_func("/vpc/model/dnsmasq_conf_arg",
                     test_vpc_dnsmasq_conf_arg_is_single_equals_option);
+    g_test_add_func("/vpc/model/dnsmasq_static_only", test_vpc_dnsmasq_base_config_serves_static_leases_only);
+    g_test_add_func("/vpc/lease/filter", test_vpc_lease_filter_keeps_only_current_pairs);
+    g_test_add_func("/vpc/lease/prune_file", test_vpc_lease_prune_file);
     g_test_add_func("/vpc/model/libvirt_metadata_payload",
                     test_vpc_libvirt_metadata_payload_has_no_self_namespace);
     g_test_add_func("/vpc/model/interface_xml",

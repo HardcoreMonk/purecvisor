@@ -1017,6 +1017,7 @@ static void dispatcher_init_routes(void)
         "storage.pool.list", "storage.zvol.list",                                                             
         "container.list", "network.list",                                           
         "storage.zvol.create", "storage.zvol.delete",                                                                  
+        "storage.pool.destroy",
         NULL
     };
     for (int _i = 0; _async_method_names[_i]; _i++) {

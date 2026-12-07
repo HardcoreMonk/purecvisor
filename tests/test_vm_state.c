@@ -653,7 +653,101 @@ static void test_handle_contended_only_for_live_owner(void) {
     teardown();
 }
 
+static void assert_memory_fallback_serializes(void) {
+    gchar *err = NULL;
+    gboolean contended = FALSE;
+    PcvVmLock *a = pcv_vm_lock_acquire("vm-fb", VM_OP_DELETING, &err);
+    g_assert_nonnull(a);
+    g_assert_null(err);
+    g_assert_null(pcv_vm_lock_acquire_ex("vm-fb", VM_OP_STARTING, &err, &contended));
+    g_assert_true(contended);
+    g_assert_nonnull(strstr(err, "is already locked"));
+    g_clear_pointer(&err, g_free);
+    g_assert_cmpint(pcv_vm_state_get_lock_count(), ==, 1);
+    g_assert_true(pcv_vm_lock_renew(a));
+    pcv_vm_lock_release(a);
+    g_assert_cmpint(pcv_vm_state_get_lock_count(), ==, 0);
+    PcvVmLock *b = pcv_vm_lock_acquire("vm-fb", VM_OP_STARTING, &err);
+    g_assert_nonnull(b);
+    pcv_vm_lock_release(b);
+    g_assert_true(pcv_vm_state_is_degraded());
+}
+
+static void test_fallback_unopenable_db_serializes(void) {
+    g_tmpdir = g_dir_make_tmp("pcv-vmstate-fb-XXXXXX", NULL);
+    g_dbpath = g_build_filename(g_tmpdir, "vm_state.db", NULL);
+    g_assert_cmpint(g_mkdir(g_dbpath, 0700), ==, 0);
+    g_setenv("PCV_VM_STATE_DB_PATH", g_dbpath, TRUE);
+    init_pending_state_machine();
+    assert_memory_fallback_serializes();
+    g_assert_true(g_file_test(g_dbpath, G_FILE_TEST_IS_DIR));
+    shutdown_pending_state_machine();
+    g_unsetenv("PCV_VM_STATE_DB_PATH");
+    g_rmdir(g_dbpath);
+    g_clear_pointer(&g_dbpath, g_free);
+    g_rmdir(g_tmpdir);
+    g_clear_pointer(&g_tmpdir, g_free);
+}
+
+static void test_fallback_corrupt_db_serializes_and_keeps_file(void) {
+    g_tmpdir = g_dir_make_tmp("pcv-vmstate-corrupt-XXXXXX", NULL);
+    g_dbpath = g_build_filename(g_tmpdir, "vm_state.db", NULL);
+    gchar junk[4096];
+    for (gsize i = 0; i < sizeof junk; i++)
+        junk[i] = (gchar)('A' + (i % 23));
+    g_assert_true(g_file_set_contents(g_dbpath, junk, sizeof junk, NULL));
+    g_setenv("PCV_VM_STATE_DB_PATH", g_dbpath, TRUE);
+    init_pending_state_machine();
+    assert_memory_fallback_serializes();
+    shutdown_pending_state_machine();
+    gchar *after = NULL;
+    gsize len = 0;
+    g_assert_true(g_file_get_contents(g_dbpath, &after, &len, NULL));
+    g_assert_cmpmem(after, len, junk, sizeof junk);
+    g_free(after);
+    g_unsetenv("PCV_VM_STATE_DB_PATH");
+    g_unlink(g_dbpath);
+    g_clear_pointer(&g_dbpath, g_free);
+    g_rmdir(g_tmpdir);
+    g_clear_pointer(&g_tmpdir, g_free);
+}
+
+static void test_healthy_db_is_not_degraded(void) {
+    setup();
+    g_assert_false(pcv_vm_state_is_degraded());
+    shutdown_pending_state_machine();
+    g_assert_true(pcv_vm_state_is_degraded());
+    init_pending_state_machine();
+    g_assert_false(pcv_vm_state_is_degraded());
+    teardown();
+}
+
+static void test_readonly_db_still_refuses(void) {
+    if (geteuid() == 0) {
+        g_test_skip("root는 파일 권한을 우회한다");
+        return;
+    }
+    setup();
+    shutdown_pending_state_machine();
+    g_assert_cmpint(g_chmod(g_dbpath, 0400), ==, 0);
+    init_pending_state_machine();
+    g_assert_false(pcv_vm_state_is_degraded());
+    gchar *err = NULL;
+    gboolean contended = TRUE;
+    g_assert_null(pcv_vm_lock_acquire_ex("vm-ro", VM_OP_STARTING, &err, &contended));
+    g_assert_false(contended);
+    g_assert_nonnull(err);
+    g_free(err);
+    g_assert_cmpint(g_chmod(g_dbpath, 0600), ==, 0);
+    teardown();
+}
+
 void test_vm_state_register(void) {
+    g_test_add_func("/vm_state/fallback/unopenable_db_serializes", test_fallback_unopenable_db_serializes);
+    g_test_add_func("/vm_state/fallback/corrupt_db_serializes_and_keeps_file",
+                    test_fallback_corrupt_db_serializes_and_keeps_file);
+    g_test_add_func("/vm_state/fallback/healthy_db_is_not_degraded", test_healthy_db_is_not_degraded);
+    g_test_add_func("/vm_state/fallback/readonly_db_still_refuses", test_readonly_db_still_refuses);
     g_test_add_func("/vm_state/init_shutdown", test_init_shutdown);
     g_test_add_func("/vm_state/lock_unlock_basic", test_lock_unlock_basic);
     g_test_add_func("/vm_state/lock_conflict", test_lock_conflict);

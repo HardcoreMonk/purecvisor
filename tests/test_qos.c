@@ -18,6 +18,7 @@
 #include <string.h>
 #include <libvirt/libvirt.h>
 #include "modules/network/pcv_qos.h"
+#include "modules/network/pcv_qos_tenant_sweep.h"
 #include "modules/virt/vm_manager.h"
 #include "modules/network/tenant_overlay.h"                                                            
 
@@ -800,6 +801,51 @@ static void test_reconcile_diff_full_overlap_all_ok(void) {
     "class hfsc 1:10 parent 1:1 ls m1 0bit d 0us m2 1Gbit ul m1 0bit d 0us m2 1Gbit \n" \
     "class hfsc 1:1002 parent 1:10 leaf 801c: ls m1 0bit d 0us m2 200Mbit ul m1 0bit d 0us m2 200Mbit \n"
 
+static void
+test_expected_ifaces_follow_last_reconcile(void)
+{
+    g_assert_false(pcv_qos_iface_was_expected("vnet7"));
+    GPtrArray *expected = g_ptr_array_new_with_free_func(g_free);
+    PcvQosExpectedEntry *e = g_new0(PcvQosExpectedEntry, 1);
+    g_strlcpy(e->vm, "web", sizeof e->vm);
+    g_strlcpy(e->iface, "vnet7", sizeof e->iface);
+    g_ptr_array_add(expected, e);
+    pcv_qos_expected_ifaces_remember(expected);
+    g_assert_true(pcv_qos_iface_was_expected("vnet7"));
+    g_assert_false(pcv_qos_iface_was_expected("virbr0"));
+    g_assert_false(pcv_qos_iface_was_expected(""));
+    g_assert_false(pcv_qos_iface_was_expected(NULL));
+    GPtrArray *nics = g_ptr_array_new();
+    g_ptr_array_add(nics, (gpointer)"vnet7");
+    g_ptr_array_add(nics, (gpointer)"vnet8");
+    pcv_qos_vm_ifaces_note("web", nics);
+    g_ptr_array_unref(nics);
+    pcv_qos_expected_ifaces_remember(expected);
+    g_assert_true(pcv_qos_iface_was_expected("vnet8"));
+    g_ptr_array_set_size(expected, 0);
+    pcv_qos_expected_ifaces_remember(expected);
+    g_assert_false(pcv_qos_iface_was_expected("vnet7"));
+    g_assert_false(pcv_qos_iface_was_expected("vnet8"));
+    g_ptr_array_unref(expected);
+}
+
+static void test_parse_tenant_class_show_extracts_tenant_interiors_only(void) {
+    GPtrArray *ids = pcv_qos_parse_tenant_class_show(T3_CANNED_CLASS_SHOW "class hfsc 1:27a parent 1:1 ls m1 0bit d 0us m2 1Gbit\n");
+    g_assert_cmpuint(ids->len, ==, 2);
+    gboolean saw_10 = FALSE, saw_27a = FALSE;
+    for (guint i = 0; i < ids->len; i++) {
+        const gchar *id = g_ptr_array_index(ids, i);
+        saw_10 |= g_strcmp0(id, "1:10") == 0;
+        saw_27a |= g_strcmp0(id, "1:27a") == 0;
+    }
+    g_assert_true(saw_10);
+    g_assert_true(saw_27a);
+    g_ptr_array_unref(ids);
+    ids = pcv_qos_parse_tenant_class_show(NULL);
+    g_assert_cmpuint(ids->len, ==, 0);
+    g_ptr_array_unref(ids);
+}
+
 static void test_parse_class_show_extracts_vm_leaves_only(void) {
     GPtrArray *ids = pcv_qos_parse_class_show(T3_CANNED_CLASS_SHOW);
     g_assert_cmpuint(ids->len, ==, 2);                                          
@@ -1165,6 +1211,7 @@ static void test_derive_context_overlay_declared_but_not_joined_returns_false(vo
 void test_qos_register(void) {
     g_test_add_func("/qos/classid_deterministic", test_classid_deterministic);
     g_test_add_func("/qos/classid_format_is_hex", test_classid_format_is_hex);
+    g_test_add_func("/qos/reconcile/expected_ifaces_follow_last_run", test_expected_ifaces_follow_last_reconcile);
     g_test_add_func("/qos/tenant_classid_format_is_hex", test_tenant_classid_format_is_hex);
     g_test_add_func("/qos/tenant_minor_distinct", test_tenant_minor_distinct);
     g_test_add_func("/qos/vm_minor_distinct_within_tenant", test_vm_minor_distinct_within_tenant);
@@ -1221,6 +1268,7 @@ void test_qos_register(void) {
     g_test_add_func("/qos/reconcile_diff_empty_both_is_empty", test_reconcile_diff_empty_both_is_empty);
     g_test_add_func("/qos/reconcile_diff_full_overlap_all_ok", test_reconcile_diff_full_overlap_all_ok);
     g_test_add_func("/qos/parse_class_show_extracts_vm_leaves_only", test_parse_class_show_extracts_vm_leaves_only);
+    g_test_add_func("/qos/parse_tenant_class_show_extracts_tenant_interiors_only", test_parse_tenant_class_show_extracts_tenant_interiors_only);
     g_test_add_func("/qos/parse_class_show_empty_and_null_output", test_parse_class_show_empty_and_null_output);
     g_test_add_func("/qos/reconcile_noop_when_provider_unset", test_reconcile_noop_when_provider_unset);
 

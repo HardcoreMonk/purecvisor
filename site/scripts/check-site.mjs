@@ -398,7 +398,7 @@ for (const marker of [
     throw new Error(`database architecture responsive style missing: ${marker}`);
   }
 }
-const releaseSummaryLineBreakContract = `현재 공개 제품 버전은 <code dir="auto">2.2.1</code>입니다.<br>
+const releaseSummaryLineBreakContract = `현재 공개 제품 버전은 <code dir="auto">2.2.2</code>입니다.<br>
 단일 노드 배포 뒤 <code dir="auto">purecvisorsd</code>는 항상 active여야 하고, NGINX는 선택형 외부 TLS 종료 모드에서만 active 조건입니다.<br>
 선택한 모드의 <code dir="auto">/api/v1/health</code>, <code dir="auto">/api/v1/version</code>과 BPF 상태 검사가 통과해야 합니다.`;
 if (!overview.includes(releaseSummaryLineBreakContract)) {
@@ -737,7 +737,7 @@ const databaseArchitectureSvgText = databaseArchitectureSvg.toString("utf8");
 const databaseArchitectureSvgHash = createHash("sha256")
   .update(databaseArchitectureSvg)
   .digest("hex");
-if (databaseArchitectureSvgHash !== "dd06070198ebb64eaf31b3df17691b1be67d0fb4d36bfb538a8fde531050dc91") {
+if (databaseArchitectureSvgHash !== "c399b6702c49b6326ec6d9f658767e5030f92393577517dfd6ee5c0f34c752e1") {
   throw new Error(`database architecture SVG checksum mismatch: ${databaseArchitectureSvgHash}`);
 }
 for (const marker of [
@@ -943,7 +943,7 @@ for (const marker of [
   }
 }
 
-const heroEyebrow = "PURECVISOR 2.2.1 · SINGLE EDGE";
+const heroEyebrow = "PURECVISOR 2.2.2 · SINGLE EDGE";
 const koreanHeroTitle = "한 대의 Linux 서버를 가상화 플랫폼으로";
 
 const koreanHeroCopy = "VM·컨테이너·ZFS 스토리지·네트워크를 Web\u00a0UI·REST\u00a0API·CLI 하나의 제어면으로 관리합니다.";

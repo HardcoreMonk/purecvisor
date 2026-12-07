@@ -26,6 +26,7 @@ OVA = DISPATCHER / "handler_vm_ova.c"
 CONTAINER = DISPATCHER / "handler_container.c"
 CONTAINER_MODE = DISPATCHER / "handler_container_mode.c"
 VM_MANAGER = ROOT / "src" / "modules" / "virt" / "vm_manager.c"
+VM_START = DISPATCHER / "handler_vm_start.c"
 
                                                 
 SIDE_EFFECT = r"\b(?:pcv_vm_lock_acquire|pcv_job_admit|virDomainAttachDeviceFlags|virDomainUpdateDeviceFlags)\("
@@ -318,20 +319,72 @@ def test_counterfactual_resize_format_fails():
             check_resize_fixes_format(mutated)
 
 
-def check_sg_sync_uses_fence(vpc_manager: str) -> None:
+def check_sg_sync_uses_fence(vpc_manager: str, vpc_fence: str) -> None:
                                                                                                       
-    b = body(vpc_manager, "pcv_vpc_security_group_sync_vm(const gchar *vm_name")
-    assert first(b, r"\bpcv_vpc_ovn_sync_policy\(") < first(b, r"\bpcv_vpc_fence_policy_sync_failed\(")
+    m = body(vpc_manager, "pcv_vpc_security_group_sync_vm(const gchar *vm_name")
+    first(m, r"\bpcv_vpc_fence_security_group_sync\(")
+    assert "pcv_vpc_ovn_sync_policy(" not in m, "fence 를 거치지 않고 ACL 을 다시 쓴다"
+    f = body(vpc_fence, "pcv_vpc_fence_security_group_sync(PcvVpcStore *store")
+    assert first(f, r"\bpcv_vpc_ovn_sync_policy\(") < first(f, r"\bpcv_vpc_fence_policy_sync_failed\(")
+
+VPC_DIR = ROOT / "src" / "modules" / "network" / "vpc"
 
 
 def test_sg_sync_uses_fence():
-    check_sg_sync_uses_fence(code(ROOT / "src" / "modules" / "network" / "vpc" / "vpc_manager.c"))
+    check_sg_sync_uses_fence(code(VPC_DIR / "vpc_manager.c"), code(VPC_DIR / "vpc_fence.c"))
 
 
 def test_counterfactual_sg_sync_fails():
-    text = code(ROOT / "src" / "modules" / "network" / "vpc" / "vpc_manager.c")
+    manager, fence = code(VPC_DIR / "vpc_manager.c"), code(VPC_DIR / "vpc_fence.c")
     with pytest.raises(AssertionError):
-        check_sg_sync_uses_fence(text.replace("pcv_vpc_fence_policy_sync_failed(", "pcv_vpc_store_gone(", 1))
+        check_sg_sync_uses_fence(manager.replace("pcv_vpc_fence_security_group_sync(", "pcv_vpc_store_gone(", 1), fence)
+    start = fence.index("pcv_vpc_fence_security_group_sync(PcvVpcStore *store")
+    broken = fence[:start] + fence[start:].replace("pcv_vpc_fence_policy_sync_failed(", "pcv_vpc_store_gone(", 1)
+    with pytest.raises(AssertionError):
+        check_sg_sync_uses_fence(manager, broken)
+
+VPC_OVN = ROOT / "src" / "modules" / "network" / "vpc" / "vpc_backend_ovn.c"
+ENSURE_ATTACHMENT = "pcv_vpc_ovn_ensure_attachment(JsonObject *vpc"
+
+def check_ovn_attachment_one_transaction(backend: str) -> None:
+
+    b = body(backend, ENSURE_ATTACHMENT)
+    assert "pcv_ovn_port_add(" not in b, "표식 없는 LSP를 따로 만드는 경로"
+    tail = (r'"--", "lsp-set-addresses", lsp, addr,\s*'
+            r'"--", "lsp-set-port-security", lsp, addr,\s*'
+            r'"--", "set", "Logical_Switch_Port", lsp,\s*owner, owner_vpc, owner_subnet, owner_attachment,\s*'
+            r'"--", "--id=@lsp", "get", "Logical_Switch_Port", lsp, "_uuid",\s*'
+            r'"--", "add", "Port_Group", pg, "ports", "@lsp",\s*'
+            r'"--", "lsp-set-dhcpv4-options", lsp, dhcp_uuid, NULL \};')
+    head = r'const gchar \*%s\[\] = \{ "ovn-nbctl", "--timeout=10", "--wait=hv",\s*"--", %s"lsp-add", sw, lsp,\s*'
+
+    create = first(b, head % ("create", "") + tail)
+    rewrite = first(b, head % ("rewrite", r'"--may-exist", ') + tail)
+    run = first(b, r"return _run\(ownership == PCV_OVN_RESOURCE_OWNED \? rewrite : create, error\);")
+    assert create < rewrite < run
+    assert len(re.findall(r"\b_run\(", b)) == 1, "NB를 바꾸는 호출은 한 번이다(조회는 _run_capture)"
+
+    assert first(b, r"pcv_ovn_valid_id\(sw\)") < first(b, r"\b_resource_ownership\(") < create
+
+def test_ovn_attachment_one_transaction():
+    check_ovn_attachment_one_transaction(code(VPC_OVN))
+
+def test_counterfactual_ovn_attachment_split_or_untagged_fails():
+    text = code(VPC_OVN)
+    mutations = {
+        "소유 표식 없이 만든다": (r"owner, owner_vpc, owner_subnet, owner_attachment,\s*", ""),
+        "Port Group에 넣지 않는다": (r'"--", "add", "Port_Group", pg, "ports", "@lsp",\s*', ""),
+        "port-security를 걸지 않는다": (r'"--", "lsp-set-port-security", lsp, addr,\s*', ""),
+        "두 번에 나눠 건다": (r"(return _run\(ownership)", r"if (!_run(create, error)) return FALSE; \1"),
+        "없던 이름도 --may-exist로 만든다": (r"\? rewrite : create, error\)", "? rewrite : rewrite, error)"),
+        "표식 없는 생성을 되살린다": (r"(g_autofree gchar \*addr = )", r"pcv_ovn_port_add(sw, lsp, mac, ip, error); \1"),
+    }
+    for label, (pattern, repl) in mutations.items():
+        start = text.index(ENSURE_ATTACHMENT)
+        mutated, count = re.subn(pattern, repl, text[start:], count=1)
+        assert count == 1, f"{label}: 변조 지점 없음"
+        with pytest.raises(AssertionError):
+            check_ovn_attachment_one_transaction(text[:start] + mutated)
 
 
 def test_workers_recheck_only_pinned():
@@ -473,6 +526,38 @@ def test_counterfactual_container_bridge_fails():
     ):
         with pytest.raises(AssertionError):
             check_container_bridge(mutated, handler)
+
+def check_vm_start_bridge_gate(text: str) -> None:
+
+    h = body(text, "handle_vm_start_request(JsonObject *params")
+    name = first(h, r"\bpcv_validate_bridge_name\(")
+    managed = first(h, r"\bpcv_vpc_bridge_is_managed\(")
+    gate = gate_call(h, "bridge_name")
+    assert "PCV_RES_BRIDGE" in call_args(h, gate)
+    assert name < managed < gate < first(h, r"\b_vm_start_prepare\(")
+
+def check_container_managed_bridge(mode_text: str) -> None:
+
+    m = body(mode_text, "pcv_container_create_mode_check(JsonObject *params")
+    managed = first(m, r"\bpcv_vpc_bridge_is_managed\(")
+    assert "PCV_LXC_DEFAULT_BRIDGE" in call_args(m, managed)
+    assert managed < first(m, r"\b_bridge_allowed\(\s*params")
+
+def test_vm_start_bridge_gated():
+    check_vm_start_bridge_gate(code(VM_START))
+    check_container_managed_bridge(code(CONTAINER_MODE))
+
+def test_counterfactual_vm_start_bridge_gate_fails():
+    start, mode = code(VM_START), code(CONTAINER_MODE)
+    for mutated in (
+        start.replace("pcv_vpc_bridge_is_managed(", "pcv_gone(", 1),
+        _drop_gate(start, "handle_vm_start_request(JsonObject *params", "bridge_name"),
+        start.replace("pcv_validate_bridge_name(bridge_name)", "pcv_gone(bridge_name)"),
+    ):
+        with pytest.raises(AssertionError):
+            check_vm_start_bridge_gate(mutated)
+    with pytest.raises(AssertionError):
+        check_container_managed_bridge(mode.replace("pcv_vpc_bridge_is_managed(", "pcv_gone("))
 
 
                                                                                      

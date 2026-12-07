@@ -85,6 +85,9 @@ gboolean pcv_rest_proxy_trusted(const PcvRestProxyTrust *trust, const gchar *pee
                                                                                                
                                                   
    
+gboolean pcv_rest_proxy_auth_warning_due(PcvRestProxyTrust *trust, const gchar *peer_ip,
+                                         const gchar *proxy_auth_header, gboolean forwarded, gint64 now_us);
+
 gchar *pcv_rest_resolve_client_ip(gboolean trusted, const gchar *peer_ip,
                                   const gchar *x_real_ip, const gchar *x_forwarded_for);
 

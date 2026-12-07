@@ -46,6 +46,8 @@
 #include "api/drain.h"                                                                     
 #include "modules/dispatcher/rpc_completion.h"                                                     
 #include "modules/lxc/lxc_clone.h"                                                                
+#include "modules/dispatcher/poll_async.h"
+#include "modules/lxc/lxc_zfs_mount.h"
 #include "modules/lxc/lxc_driver.h"
 #include "modules/lxc/lxc_limits.h"                                                            
 #include "modules/lxc/lxc_unit.h"
@@ -1676,6 +1678,49 @@ _clh_expect_fail(const ClhCase *c, const gchar *want_prefix)
     g_error_free(err);
 }
 
+static GString *g_list_cmds;
+
+static gboolean
+_list_spawn(const gchar * const *argv, const PcvSpawnBound *b, gchar **out, gchar **err, gint *status, GError **error)
+{
+    (void)b; (void)error;
+    g_autofree gchar *joined = g_strjoinv(" ", (gchar **)argv);
+    g_string_append_printf(g_list_cmds, "%s\n", joined);
+    g_autofree gchar *base = g_strdup(PCV_LXC_ZFS_BASE);
+    if (g_strcmp0(argv[1], "list") == 0 && out)
+        *out = g_strdup_printf("%s\tyes\ton\t/z\n%s/a\tyes\ton\t/z/a\n%s/b\tno\ton\t/z/b\n%s/c\tno\tnoauto\t/z/c\n"
+                               "%s/d\t-\ton\t-\n%s/e\tno\ton\tnone\n%s/f\tno\ton\tlegacy\n",
+                               base, base, base, base, base, base, base);
+    else if (out)
+        *out = g_strdup("");
+    if (err) *err = g_strdup("");
+    *status = 0;
+    return TRUE;
+}
+
+static void
+test_list_mounts_only_unmounted_container_datasets(void)
+{
+    g_list_cmds = g_string_new(NULL);
+    pcv_poll_async_set_spawn_fn_for_test(_list_spawn);
+    PcvPollGuard *g = pcv_poll_guard_new("container.list");
+    pcv_lxc_zfs_mounts_ensure(g);
+    pcv_poll_guard_free(g);
+    pcv_poll_async_set_spawn_fn_for_test(NULL);
+
+    g_autofree gchar *base = g_strdup(PCV_LXC_ZFS_BASE);
+    g_autofree gchar *want_list = g_strdup_printf("zfs list -H -r -t filesystem -o name,mounted,canmount,mountpoint %s\n", base);
+    g_assert_true(g_str_has_prefix(g_list_cmds->str, want_list));
+    g_assert_null(strstr(g_list_cmds->str, "zfs mount -a"));
+    g_autofree gchar *want_b = g_strdup_printf("zfs mount %s/b\n", base);
+    g_assert_nonnull(strstr(g_list_cmds->str, want_b));
+    guint mounts = 0;
+    for (const gchar *p = g_list_cmds->str; (p = strstr(p, "zfs mount ")) != NULL; p++) mounts++;
+    g_assert_cmpuint(mounts, ==, 1);
+    g_string_free(g_list_cmds, TRUE);
+    g_list_cmds = NULL;
+}
+
 static void
 test_clone_release_hook_success(void)
 {
@@ -1795,6 +1840,7 @@ test_clone_release_hook_null_hook(void)
 void
 test_lxc_driver_register(void)
 {
+    g_test_add_func("/lxc_driver/list/mounts_only_unmounted_container_datasets", test_list_mounts_only_unmounted_container_datasets);
     g_test_add_func("/lxc_driver/clone_release_hook/success", test_clone_release_hook_success);
     g_test_add_func("/lxc_driver/clone_release_hook/precheck_refusal", test_clone_release_hook_precheck_refusal);
     g_test_add_func("/lxc_driver/clone_release_hook/snapshot_failure", test_clone_release_hook_snapshot_failure);

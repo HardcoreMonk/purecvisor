@@ -174,4 +174,6 @@ JsonArray  *pcv_process_monitor_get_filtered(gint n, const gchar *type_str);
 
 G_END_DECLS
 
+void pcv_process_monitor_order_vm_first(GArray *pids, gboolean (*is_vm)(gint pid, gpointer data), gpointer data);
+
 #endif                                   

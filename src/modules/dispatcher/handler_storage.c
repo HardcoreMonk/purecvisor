@@ -48,7 +48,10 @@
                           
    
 #include "handler_storage.h"
+#include "storage_zvol_in_use.h"
+#include "storage_pool_in_use.h"
 #include "poll_async.h"
+#include "rpc_completion.h"
 #include "rpc_utils.h"
 #include "../../utils/pcv_spawn.h"
 #include "../../utils/pcv_zfs_exec.h"
@@ -244,7 +247,17 @@ _zvol_op_worker(GTask *task, gpointer src G_GNUC_UNUSED, gpointer task_data, GCa
         const gchar *options[] = {"-V", c->size, NULL};
         c->ok = pcv_zfs_create_locked_short(options, c->zvol_path, &std_err, &error);
     } else if (_zvol_delete_is_volume(c->zvol_path)) {
-        c->ok = pcv_zfs_destroy_locked_short("-r", c->zvol_path, &std_err, &error);
+
+        g_autofree gchar *user_vm = NULL;
+        g_autoptr(GError) use_error = NULL;
+        if (!pcv_zvol_find_vm_user(c->zvol_path, &user_vm, &use_error))
+            c->err_msg = g_strdup_printf("Refused: cannot verify whether a VM uses this zvol (%s). Nothing was deleted.",
+                                         use_error ? use_error->message : "unknown");
+        else if (user_vm)
+            c->err_msg = g_strdup_printf("Refused: zvol is used by VM '%s' — remove the disk from its definition first. "
+                                         "Nothing was deleted.", user_vm);
+        else
+            c->ok = pcv_zfs_destroy_locked_short("-r", c->zvol_path, &std_err, &error);
     } else {
         c->err_msg = g_strdup("Refused: target is not a zvol (volume) — parent datasets cannot be recursively destroyed");
     }
@@ -446,6 +459,13 @@ void handle_storage_pool_create_request(JsonObject *params, const gchar *rpc_id,
     const gchar *name = json_object_get_string_member(params, "name");
     const gchar *vdev_type = pcv_rpc_params_get_string(params, "vdev_type");                              
 
+    if (name && name[0] == '-') {
+        gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "'name' must not start with '-'");
+        pure_uds_server_send_response(server, connection, resp);
+        g_free(resp);
+        return;
+    }
+
     if (!name || !json_object_has_member(params, "disks")) {
         gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "Missing 'name' or 'disks'");
         pure_uds_server_send_response(server, connection, resp);
@@ -487,7 +507,7 @@ void handle_storage_pool_create_request(JsonObject *params, const gchar *rpc_id,
         JsonNode *disk = json_array_get_element(disks_arr, i);
         disk_list[i] = (JSON_NODE_HOLDS_VALUE(disk) && json_node_get_value_type(disk) == G_TYPE_STRING)
             ? json_node_get_string(disk) : NULL;
-        if (!disk_list[i] || !disk_list[i][0]) {
+        if (!disk_list[i] || !disk_list[i][0] || disk_list[i][0] == '-') {
             gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "'disks' must be an array of device paths");
             pure_uds_server_send_response(server, connection, resp);
             g_free(resp);
@@ -525,6 +545,69 @@ void handle_storage_pool_create_request(JsonObject *params, const gchar *rpc_id,
 }
 
                                                                     
+typedef struct {
+    gchar *name;
+    gchar *rpc_id;
+    UdsServer *server;
+    GSocketConnection *connection;
+    gboolean ok;
+    gint err_code;
+    gchar *err_msg;
+} PoolDestroyCtx;
+
+static void
+_pool_destroy_ctx_free(gpointer p)
+{
+    PoolDestroyCtx *c = p;
+    g_free(c->name); g_free(c->rpc_id); g_free(c->err_msg);
+    if (c->server) g_object_unref(c->server);
+    if (c->connection) g_object_unref(c->connection);
+    g_free(c);
+}
+
+static gboolean
+_pool_check_and_destroy(const gchar *pool, GError **error)
+{
+    return pcv_storage_pool_may_destroy(pool, error) && purecvisor_zfs_destroy_pool(pool, error);
+}
+
+static void
+_pool_destroy_worker(GTask *task, gpointer src G_GNUC_UNUSED, gpointer task_data, GCancellable *cancel G_GNUC_UNUSED)
+{
+    PoolDestroyCtx *c = task_data;
+    g_autoptr(GError) error = NULL;
+    c->ok = pcv_zfs_pool_destroy_section_short(c->name, _pool_check_and_destroy, &error);
+    if (!c->ok) {
+        c->err_code = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ? PURE_RPC_ERR_BUSY
+                                                                               : PURE_RPC_ERR_ZFS_OPERATION;
+        c->err_msg = g_strdup(error ? error->message : "zpool destroy failed");
+    } else {
+        PCV_LOG_INFO("storage", "storage.pool.destroy done: %s", c->name);
+    }
+
+    pcv_audit_log(pcv_drain_task_actor(task), "storage.pool.destroy", c->name, c->ok ? "ok" : "fail",
+                  c->err_code, 0, "local");
+    g_task_return_boolean(task, TRUE);
+}
+
+static void
+_pool_destroy_done(GObject *src G_GNUC_UNUSED, GAsyncResult *res G_GNUC_UNUSED, gpointer user_data)
+{
+    PoolDestroyCtx *c = user_data;
+    gchar *resp;
+    if (c->ok) {
+        JsonNode *res_node = json_node_new(JSON_NODE_OBJECT);
+        JsonObject *res_obj = json_object_new();
+        json_object_set_string_member(res_obj, "pool", c->name);
+        json_object_set_boolean_member(res_obj, "destroyed", TRUE);
+        json_node_take_object(res_node, res_obj);
+        resp = pure_rpc_build_success_response(c->rpc_id, res_node);
+    } else {
+        resp = pure_rpc_build_error_response(c->rpc_id, c->err_code, c->err_msg);
+    }
+    pure_uds_server_send_response(c->server, c->connection, resp);
+    g_free(resp);
+}
                                                 
   
                                                      
@@ -537,35 +620,28 @@ void handle_storage_pool_create_request(JsonObject *params, const gchar *rpc_id,
 void handle_storage_pool_destroy_request(JsonObject *params, const gchar *rpc_id,
                                           UdsServer *server, GSocketConnection *connection)
 {
-    const gchar *name = json_object_get_string_member(params, "name");
-    if (!name) {
-        gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "Missing 'name'");
+    const gchar *name = json_object_get_string_member_with_default(params, "name", NULL);
+
+    const gchar *bad = !name || !*name ? "Missing 'name'"
+        : (name[0] == '-' || strpbrk(name, "/@") ? "Invalid pool name" : NULL);
+    if (bad) {
+        gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, bad);
         pure_uds_server_send_response(server, connection, resp);
         g_free(resp);
+        pcv_audit_log(pcv_rpc_completion_actor(), "storage.pool.destroy", name ? name : "", "fail",
+                      PURE_RPC_ERR_INVALID_PARAMS, 0, "local");
         return;
     }
 
-    GError *error = NULL;
-    gboolean ok = purecvisor_zfs_destroy_pool(name, &error);
-
-    if (!ok) {
-        gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_ZFS_OPERATION,
-            error ? error->message : "zpool destroy failed");
-        pure_uds_server_send_response(server, connection, resp);
-        g_free(resp);
-        if (error) g_error_free(error);
-        return;
-    }
-
-    JsonNode *res_node = json_node_new(JSON_NODE_OBJECT);
-    JsonObject *res_obj = json_object_new();
-    json_object_set_string_member(res_obj, "pool", name);
-    json_object_set_boolean_member(res_obj, "destroyed", TRUE);
-    json_node_take_object(res_node, res_obj);
-
-    gchar *resp = pure_rpc_build_success_response(rpc_id, res_node);
-    pure_uds_server_send_response(server, connection, resp);
-    g_free(resp);
+    PoolDestroyCtx *c = g_new0(PoolDestroyCtx, 1);
+    c->name = g_strdup(name);
+    c->rpc_id = g_strdup(rpc_id);
+    c->server = g_object_ref(server);
+    c->connection = g_object_ref(connection);
+    GTask *task = pcv_drain_task_new(NULL, NULL, _pool_destroy_done, c);
+    g_task_set_task_data(task, c, _pool_destroy_ctx_free);
+    g_task_run_in_thread(task, _pool_destroy_worker);
+    g_object_unref(task);
 }
 
                                                                     

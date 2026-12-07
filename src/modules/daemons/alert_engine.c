@@ -1982,7 +1982,7 @@ _sla_check_vms(void)
     for (gchar **v = vms; *v; v++) {
         if (!**v) continue;
         const gchar *vm = *v;
-        const gchar *state_argv[] = {"virsh", "domstate", vm, NULL};
+        const gchar *state_argv[] = {"virsh", "domstate", "--", vm, NULL};
         gchar *state = nullptr;
         gboolean state_ok = pcv_spawn_sync(state_argv, &state, nullptr, nullptr);
         if (!state_ok) {

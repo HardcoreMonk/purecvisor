@@ -230,6 +230,75 @@ _verbose_masked_payload(const gchar *payload, gboolean is_request)
                                      
        
                                                       
+static gboolean
+_clean_string(const gchar *in, gchar **out)
+{
+    GString *cleaned = g_string_new(NULL);
+    gboolean changed = FALSE;
+    for (const gchar *p = in; *p; p = g_utf8_next_char(p)) {
+        gunichar c = g_utf8_get_char_validated(p, -1);
+        if (c == (gunichar)-1 || c == (gunichar)-2) {
+            g_string_append_c(cleaned, '?');
+            changed = TRUE;
+            if (!p[1]) break;
+            continue;
+        }
+        if ((c < 0x20 && c != '\t' && c != '\n') || (c >= 0x7f && c <= 0x9f)) {
+            g_string_append_c(cleaned, '?');
+            changed = TRUE;
+        } else {
+            g_string_append_unichar(cleaned, c);
+        }
+    }
+    *out = g_string_free(cleaned, !changed);
+    return changed;
+}
+
+static gboolean
+_clean_node(JsonNode *node)
+{
+    gboolean changed = FALSE;
+    if (JSON_NODE_HOLDS_OBJECT(node)) {
+        JsonObject *object = json_node_get_object(node);
+        GList *members = json_object_get_members(object);
+        for (GList *l = members; l; l = l->next)
+            changed |= _clean_node(json_object_get_member(object, l->data));
+        g_list_free(members);
+    } else if (JSON_NODE_HOLDS_ARRAY(node)) {
+        JsonArray *array = json_node_get_array(node);
+        for (guint i = 0; i < json_array_get_length(array); i++)
+            changed |= _clean_node(json_array_get_element(array, i));
+    } else if (JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING) {
+        gchar *cleaned = NULL;
+        if (_clean_string(json_node_get_string(node), &cleaned)) {
+            json_node_set_string(node, cleaned);
+            changed = TRUE;
+        }
+        g_free(cleaned);
+    }
+    return changed;
+}
+
+static gchar *
+_clean_response(const gchar *method, gchar *response)
+{
+    if (g_ctx.fmt == FMT_JSON)
+        return response;
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!json_parser_load_from_data(parser, response, -1, NULL) || !json_parser_get_root(parser))
+        return response;
+    JsonNode *root = json_parser_get_root(parser);
+
+    gboolean raw_output = g_strcmp0(method, "container.logs") == 0 || g_strcmp0(method, "container.exec") == 0 ||
+                          g_strcmp0(method, "vm.guest.exec") == 0;
+    if (raw_output && !(JSON_NODE_HOLDS_OBJECT(root) && json_object_has_member(json_node_get_object(root), "error")))
+        return response;
+    if (!_clean_node(root))
+        return response;
+    gchar *cleaned = json_to_string(json_parser_get_root(parser), FALSE);
+    g_free(response);
+    return cleaned;
+}
                                                          
                                                                 
                                 
@@ -392,5 +461,5 @@ gchar *purectl_send_request(const gchar *method,
         return NULL;
     }
 
-    return result;                                          
+    return _clean_response(method, result);
 }

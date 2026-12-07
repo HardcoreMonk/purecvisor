@@ -126,7 +126,7 @@ Object.defineProperty(window.PCV, 'state', {
 });
 window.PCV.config = {
   API_BASE: API_BASE,
-  VERSION: '2.2.1',
+  VERSION: '2.2.2',
                                                            
                                                                           
                                                                      
@@ -1511,7 +1511,7 @@ async function renderDashboard(b) {
     window.vmListError = (r && r.error) || null;
     var vms = window.vmListError ? _dashVms : unwrapList(r);
     _dashVms = vms;
-    if (PCV.metrics) vms.forEach(function (v) { PCV.metrics.push('vm.' + v.name + '.cpu', v.live_cpu_pct || 0); });
+    if (PCV.vmdiag) PCV.vmdiag.pushCpuSeries(vms);
     var mk = PCV.uxlib.el;
     PCV.uxlib.clearEl(b);
                                                               
@@ -1596,7 +1596,7 @@ async function loadAll(skipContent) {
     PCV.vm.replaceVmList(Array.isArray(r) ? r : (r.data || []));
     lastLoadTime = Date.now();
     if (PCV.metrics) {
-      vmList.forEach(function (v) { PCV.metrics.push('vm.' + v.name + '.cpu', v.live_cpu_pct || 0); });
+      if (PCV.vmdiag) PCV.vmdiag.pushCpuSeries(vmList);
                                                         
                                                      
       PCV.metrics.prune('vm.', vmList.map(function (v) { return 'vm.' + v.name + '.cpu'; }));
@@ -1685,7 +1685,7 @@ async function collectHostMetrics() {
     var res = await fetch(EP.METRICS(), { headers: { Authorization: 'Bearer ' + token } });
     if (!res.ok) return;
     var met = await res.text();
-    var cpu = 0, mem = 0, vmNetTotal = 0, vmNetFound = false;
+    var cpu = null, mem = null, vmNetTotal = 0, vmNetFound = false;
     var nicDevs = {}, nicFound = false;
     met.split('\n').forEach(function(l) {
       if (l.startsWith('purecvisor_host_cpu_percent ')) cpu = parseFloat(l.split(' ')[1]);
@@ -2191,7 +2191,7 @@ async function _collectShellSlow() {
   s.collected = true;
                                                         
                                                        
-  if (currentTab === 'dashboard') {
+  if (currentTab === 'dashboard') { if (PCV.vmdiag) PCV.vmdiag.pushCpuSeries(_dashVms);
     var f = document.getElementById('dash-feed'); if (f) _renderDashFeed(f);
     var h = document.getElementById('dash-healing'); if (h) _renderDashHealing(h);
     var g = document.getElementById('dash-gauges'); if (g) _renderDashGauges(g);

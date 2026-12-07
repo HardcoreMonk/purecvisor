@@ -143,6 +143,24 @@ def check_import_name_lock(import_handler: str, ctx_free: str, import_ctx: str) 
     return fails
 
 
+def check_import_owner(import_handler: str, worker: str, ctx_free: str) -> list[str]:
+
+    handler = _strip_comments(import_handler)
+    body = _strip_comments(worker)
+    fails = []
+    if 'ctx->owner = g_strdup(pcv_disp_json_string_member(params, "_pcv_caller_sub"));' not in handler:
+        fails.append("OVA import captures the vm.create owner value (_pcv_caller_sub)")
+    apply_at = body.find("pcv_vm_xml_with_owner_metadata(domain_xml, ctx->owner)")
+    check_at = body.find('strstr(domain_xml, "<pcv:owner")')
+    define_at = body.find("virDomainDefineXML(conn, domain_xml)")
+    if not (0 <= apply_at < check_at < define_at):
+        fails.append("OVA import adds the owner metadata and verifies it before define")
+    elif "goto import_define_fail;" not in body[check_at:define_at]:
+        fails.append("OVA import fails instead of defining without the owner")
+    if "g_free(ctx->owner);" not in _strip_comments(ctx_free):
+        fails.append("OVA import context free releases the owner")
+    return fails
+
 def main(argv: list[str] | None = None) -> int:
     argv = sys.argv if argv is None else argv
     text = (_read(Path(argv[1])) if len(argv) > 1
@@ -213,6 +231,10 @@ def main(argv: list[str] | None = None) -> int:
                                         import_ctx_match.group("ctx"))
     if lock_fails:
         return _fail(lock_fails[0])
+    owner_fails = check_import_owner(import_handler, import_worker,
+                                     _function_body(text, "_free_ova_import_ctx"))
+    if owner_fails:
+        return _fail(owner_fails[0])
 
     print("[PASS] OVA import/export async result guard structure is present")
     return 0

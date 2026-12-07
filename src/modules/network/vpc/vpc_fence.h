@@ -86,6 +86,11 @@ gboolean pcv_vpc_fence_clear_ovn(PcvVpcStore *store, const gchar *target_vpc_id,
 void pcv_vpc_fence_policy_sync_failed(PcvVpcStore *store, const gchar *vpc_id, const GError *cause);
 
    
+gboolean pcv_vpc_fence_ovn_held(JsonArray *vpcs);
+
+gboolean pcv_vpc_fence_resource_held(JsonObject *resource);
+
+gboolean pcv_vpc_fence_security_group_sync(PcvVpcStore *store, const gchar *vpc_id, GError **error);
                                                                   
                      
                                                                                                    

@@ -38,6 +38,8 @@ gboolean pcv_vm_start_info_active(int state);
                                                                                   
                                                                           
                                                                  
+gchar *pcv_vm_managed_save_refusal(virDomainPtr domain);
+
 guint pcv_vm_start_pin_count(guint requested, guint domain_vcpus);
 
 #endif

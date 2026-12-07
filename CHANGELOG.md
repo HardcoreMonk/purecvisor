@@ -1,8 +1,125 @@
 # Changelog
 
+## 2.2.2 안정화 릴리스 — 2026-12-09
+
+2.2.1 이후의 Single Edge 변경을 담은 릴리스다. 2.2.1 뒤 공개 main에만 있던 변경(바로 아래 "2026-11-18 2.2.1 이후
+main 변경" — VM 구성 변경 이력과 그 DB `vm_config_history.db`, DPDK VM 단위 PMD 정렬, `vm_uuid` 라벨 등)이 이 릴리스에
+처음 들어가고, 그 위에 아래의 보안·데이터 보호·안정성 시정을 담는다. 아래 시정은 새 RPC 메서드·설정 키·DB를 더하지
+않는다. 대신 **전에는 성공하던 호출 일부를 이제 거절한다**(남의 객체를 지우거나 덮어쓰던 호출, 잘못 읽히던 입력).
+업그레이드 전에 아래 "업그레이드 시 확인할 점"을 확인한다.
+
+### 업그레이드 시 확인할 점
+
+- **2.2.1 뒤 main 변경의 영향.** VM 계열 Prometheus 지표에 `vm_uuid` 라벨이 붙어 새 시계열이 시작하고,
+  `purecvisor_healing_policy_triggered_total`은 모드와 무관하게 발동 수를 센다. `pcvctl vm memory-stats`는 없는 게스트 값을
+  `0` 대신 `-`로 찍는다. VM 구성 변경 이력은 기본으로 켜져 `vm_config_history.db`를 만든다(`[vm_config_history]`). DPDK VM은
+  정지 → 시작 때 PMD 정렬을 건다(`[dpdk] vhost_pmd_affinity`, 기본 `auto`). 자세한 내용은 아래 절을 본다.
+- **전용 업링크(`bridge/dedicated`)와 NetworkManager.** 제품은 NetworkManager 설정을 쓰지 않고 상태만 읽으며,
+  NetworkManager가 관리하는 NIC나 상태를 읽지 못한 NIC는 거부한다. NetworkManager가 관리하는 NIC의 **기존 전용 브리지는
+  업그레이드 뒤 첫 재부팅에서 복원이 거부되고 그 브리지의 게스트가 망을 잃는다.** 올리기 전에 전용 브리지와 NIC를 나열하고
+  (`sudo find /var/lib/purecvisor/networks -name '*.json' -exec grep -HoE '"(uplink_mode|physical_if)":"[^"]*"' {} +`),
+  관리 중인 NIC는 가이드 "전용 업링크와 NetworkManager"의 운영자 절차로 관리 밖에 둔다. `.deb` 설치만으로는 데몬이 다시
+  시작되지 않으므로 설치 뒤 `sudo systemctl restart purecvisorsd`를 하고, 다음 재부팅 전에
+  `sudo journalctl -u purecvisorsd -b | grep 'physical bridge reconcile'`로 경고 줄을 확인한다.
+- **Local VPC(Linux backend).** VPC NIC에 배포판 libvirt 필터 `clean-traffic`과 attachment IP를 선언하며, 데몬 기동과
+  `vpc.reconcile`이 기존 VM 정의를 고친다. 필터 정의가 없거나 다른 선언이 있으면 attachment를 격리해 **그 VM의 VPC 통신이
+  끊긴다.** 올리기 전에 `sudo virsh nwfilter-list | grep -w clean-traffic`을 확인하고, 올린 뒤 VPC에 연결된 VM을 완전히
+  종료하고 다시 시작한다. 절차는 가이드 "VPC NIC의 포트 결속".
+- **VM 상태 DB 경로.** `[daemon]`이 아닌 섹션의 `db_path`는 이제 VM 상태 DB 경로로 쓰지 않는다. 그렇게 적어 둔 설치는
+  `[daemon] db_path`로 옮긴다(그 DB에는 작업 잠금 표만 있어 옮길 데이터는 없다).
+- **스크립트·자동화.** `pcvctl`은 모르는 옵션이 있으면 아무것도 보내지 않고 종료 코드 2로 끝난다(전역 옵션을 명령 뒤에 둔
+  경우 포함). `purecvisorsd`는 인자를 받으면 기동하지 않는다. `container.env.list`는 ADMIN 전용이다.
+- **저장소·망.** `storage.pool.create`는 `zpool`이 거절하는 디스크를 강제로 덮어쓰지 않는다. `storage.pool.destroy`와
+  `storage.zvol.delete`는 사용 중이면 거절하며 기본 설정이 가리키는 풀(`pcvpool`)은 제품으로 지울 수 없다.
+  `network.delete`·`network.mode_set`은 제품이 만든 브리지만, `network.qos.*`는 제품 인터페이스만 받는다. DNS를 켠
+  NAT·isolated 망 생성은 거절한다.
+- **컨테이너 환경 변수에 비밀을 둔 호스트**에 비ADMIN 계정이나 API 키가 있었다면 그 값의 교체를 검토한다(아래 "보안").
+- **이미 만들어진 규칙은 바꾸지 않는다.** 포트가 `*`인 방화벽 규칙, `port_start`가 0이고 `port_end`가 0이 아닌 보안 그룹
+  규칙은 의도한 것인지 확인하고 필요하면 다시 만든다.
+
+### 보안
+
+- `container.env.list`(REST `GET /api/v1/containers/{이름}/env`)가 VIEWER 등급이었고 소유자를 확인하지 않아, 인증된
+  계정이면 어느 컨테이너든 환경 변수의 이름과 값을 읽을 수 있었다. 이제 ADMIN만 부른다.
+- 형식이 틀린 요청 문자열을 생략으로 읽지 않고 거절한다. `auth.totp.*`의 `username`이 문자열이 아니면 전에는 데몬이 비정상
+  종료할 수 있었다. `vm.snapshot.delete_all`의 문자열이 아닌 `prefix`는 전에는 "거르지 않음"으로 읽혀 모든 스냅샷이 삭제
+  대상이 됐다.
+- Web UI 방화벽 정책 편집과 `pcvctl security-group rule add --port`의 숫자가 아닌 포트 글이 **전 포트 허용** 규칙이 되던
+  것을 막는다. 서버도 포트 시작 없이 끝만 있는 규칙과 범위를 벗어난 값을 거절한다.
+- 비ADMIN의 `qos.tenant.get`은 자기 테넌트만, `template.history`는 볼 수 있는 템플릿만 돌려준다. `network.info`·
+  `network.qos.get`은 이름 규칙 밖의 인터페이스 이름을 거절한다.
+- REST 본문 상한(1MB)을 받는 동안 적용한다 — 평문 HTTP는 400과 `Connection: close`, HTTPS 직접 연결은 응답 없이 끊긴다.
+  RBAC 400·403과 미들웨어 오류 응답에도 보안 헤더를 붙인다.
+- 인증하지 않은 VNC 연결을 접속 주소마다 2개로 제한한다. 역할 낮추기·세션 폐기·로그아웃·비밀번호 변경 뒤 해당 콘솔을
+  닫는다(남는 경우는 가이드 "열린 VNC 콘솔과 접속 한도").
+- 보안 그룹 하나의 적재 실패가 다른 VM의 필터까지 풀지 않는다. 실패한 그룹의 VM은 차단되고 주기 재동기화가 다시 싣는다.
+  보안 그룹 DB를 읽지 못하면 nftables를 바꾸지 않고 필터에 반영되는 변경을 거절한다.
+- `vm.start`의 `bridge_name`과 `container.create`는 VPC 관리 브리지를 −32002로 거절한다. Local VPC Linux backend의
+  게스트 트래픽 필터와 DHCP를 좁히고 attachment의 MAC·IP를 포트에 묶는다.
+- 웹 푸시는 보내기 직전에도 내부·예약 대역 판정을 한다. 감사 로그 파일 권한을 0640으로 맞추고, 성공한 로그인의 감사 행에
+  요청 주소를 남긴다. 로그아웃·세션 만료 때 알림 센터·이벤트 로그·셸 요약을 비우고 늦은 401이 새 로그인을 지우지 않는다.
+- deb 빌드는 데몬이 libcap 없이 빌드됐으면 실패한다.
+
+### 데이터·호스트 보호
+
+- `zfs snapshot`·`rollback`·`clone`·`rename`도 `create`·`destroy`와 같은 풀 락을 지난다. 풀이 바쁘면 Job은 최대 5분, 응답을
+  기다리는 RPC는 5초 뒤 실패한다. 롤백은 클라이언트 응답 시간보다 오래 걸릴 수 있으므로 결과를 VM·컨테이너 상태와 감사
+  기록으로 확인한다.
+- `storage.pool.destroy`는 데이터셋·볼륨·스냅샷·파일이 남았거나, 설정이 그 풀을 가리키거나, 확인할 수 없으면 거절하고
+  `zpool destroy -f`를 쓰지 않는다. `storage.zvol.delete`는 정의된 VM의 디스크가 가리키는 zvol을 지우지 않는다.
+  `storage.pool.create`는 강제 옵션을 붙이지 않는다.
+- `sriov.disable`·`sriov.enable`은 그 PF의 VF가 passthrough 드라이버에 bind돼 있으면 거절하고, `sriov.detach`는 실행 중인
+  다른 VM이 쓰는 VF의 드라이버를 되돌리지 않는다.
+- 절전(PMSUSPENDED)·종료 중·크래시 VM의 롤백·복원·삭제는 먼저 정지한다. 정지를 확인하지 못하거나 managed save 이미지가
+  있으면 롤백·복원을 거절하고 디스크를 그대로 둔다.
+- `container.list`가 호스트 전체 `zfs mount -a`를 실행하지 않는다 — 마운트되지 않은 컨테이너 데이터셋만 마운트한다.
+- `container.env.set`·`env.delete`는 링크·남의 소유·하드 링크 config를 거절하고, 저장 실패를 성공으로 답하지 않는다.
+- `network.delete`·`network.mode_set`은 제품 기록이 없는 브리지(`virbr0`·`lxcbr0`·호스트에서 만든 브리지)를 거절한다.
+  폐기 예정인 `network.qos.set`·`network.qos.remove`는 제품 인터페이스만 받고, 순찰이 빈 테넌트 QoS 클래스를 걷는다.
+- 가이드 §10.13에 제품이 호스트에 남기는 변경, 제거 뒤 남는 객체와 손으로 지우는 명령을 적었다. 미등록 자원 목록은 VPC
+  관리 브리지를 내놓지 않는다.
+
+### 수정
+
+- OVN VPC에 VM을 연결하다 실패하면 풀 수 없던 상태를 고쳤다(포트 생성부터 방화벽 그룹 추가까지 한 transaction). 이미 그
+  상태인 연결은 `ovn-nbctl lsp-del <attachment id>` 뒤 `pcvctl vpc attachment-delete`로 푼다.
+- `jobs.cancel`은 실행 중인 통합 Job에 성공을 돌려주지 않고 거절한다 — 작업은 전에도 멈추지 않았고, 늦은 결과가 격리 항목으로
+  쌓여 새 Job 접수가 거부될 수 있었다.
+- `vm_state.db`를 열지 못하면 잠금 없이 진행하지 않고 메모리 잠금으로 직렬화한다(기동 로그에 CRITICAL).
+- 기동 때 이전 기본 망 dnsmasq가 늦게 끝나도 DHCP·DNS를 다시 세운다.
+- `backup.replicate`는 원격의 최신 스냅샷을 확인하지 못하면 실패로 보고하고 원격 보존 정리를 하지 않는다.
+- `vm.import.ova`가 VM 소유자를 기록한다(OVA 가져오기에는 `virtinst` 패키지가 필요하다). 이 수정 전에 가져온 VM의 소유자는
+  ADMIN이 `vm.owner.set`으로 지정한다. `-`로 시작하는 새 VM 이름은 거절한다.
+- `config.backup`이 복사 실패를 성공으로 응답하지 않는다. 프로세스가 많은 호스트에서도 VM 프로세스를 수집한다.
+- `vm.config.history` 저장소 상태 지표가 기동 뒤에도 나온다. 모르는 AI 공급자 이름이 든 `agent.config.set`은 거절한다.
+- `proxy_auth_secret`을 설정했는데 신뢰 프록시가 인증 헤더 없이 전달 헤더를 보내면 경고 로그를 남긴다.
+- `pcvctl --batch`는 너무 긴 줄과 NUL이 든 줄을 실행하지 않는다. 표·필드 출력의 제어문자는 `?`로 치환한다.
+- DPDK를 쓰지 않는 호스트의 불필요한 기동 WARN을 없앴다. REST 앞단의 `vm.limit` 등급을 디스패처와 맞췄다.
+
+### Web UI
+
+- 폭 600px 이하에서도 로그아웃할 수 있다(홈 탭 아래 '계정' 줄).
+- 값이 없는 CPU·메모리를 0%로 보이지 않고 `—`로 보인다. VM 목록의 CPU는 최근 VM 진단 값을 쓰며 60초가 지나면 `—`다.
+- 조회 실패 안내가 모든 테마에서 읽힌다. 늘 비어 있던 저장소 모니터링의 `ZFS inflight lock` 패널을 뺐다(지표는 그대로).
+
+### 시험·도구
+
+- `make test-auto`·`test-tap`·`memcheck`·`memcheck-sharded`·`coverage`의 root 시험 단계도 운영 상태 경로를 가린 사설 mount
+  공간에서 돈다.
+- 요청 처리 파일의 형식 확인 없는 문자열 읽기가 늘면 실패하는 게이트(`make check-rpc-string-getter`)를 더했다.
+
+### 2.2.1로 되돌릴 때
+
+- 데몬을 멈추고 설정과 `/var/lib/purecvisor`를 백업한 뒤 이전 패키지를 설치한다.
+- 기존 DB의 표와 열은 바뀌지 않는다. 새 `vm_config_history.db`와 키 파일 `vm_config_history.key`는 2.2.1이 읽지 않고
+  남는다. `daemon.conf`의 `[vm_config_history]`·`[dpdk] vhost_pmd_affinity`는 2.2.1에서 쓰이지 않는다.
+- PMD 정렬이 쓴 OVS port 설정과 VPC NIC에 더한 `<filterref>` 선언은 남는다(`<filterref>`는 libvirt가 계속 적용한다 —
+  걷으려면 VM 정의에서 지우고 VM을 다시 시작한다. PMD 정렬의 수동 되돌림은 가이드 6.8.1).
+- 전용 브리지를 위해 운영자가 둔 NetworkManager 설정은 그대로 남는다.
+
 ## 2026-11-18 2.2.1 이후 main 변경
 
-새 릴리스가 아니다. 아래 변경은 2.2.1 태그 뒤 공개 main에 들어갔다.
+새 릴리스가 아니었다. 아래 변경은 2.2.1 태그 뒤 공개 main에 들어갔고 2.2.2 릴리스에 포함됐다.
 
 - `make bpf`가 두 BPF 소스와 `build/bpf/vmlinux.h`를 사용자별 고정 스테이징 경로(`BPF_STAGE`, 기본
   `/tmp/purecvisor-bpf-stage-<uid>`)에 복사해 그 안에서 컴파일한다(`flock`으로 동시 빌드를 줄 세움). clang 21 BPF

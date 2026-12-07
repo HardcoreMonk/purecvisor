@@ -479,7 +479,7 @@ pcv_config_init(void)
                                    PCV_DEFAULT_SOCKET_PATH);
     g_cfg.libvirt_uri   = _cfg_str(kf, "libvirt_uri",   "PURECVISOR_LIBVIRT_URI",
                                    PCV_DEFAULT_LIBVIRT_URI);
-    g_cfg.db_path       = _cfg_str(kf, "db_path",       "PURECVISOR_DB_PATH",
+    g_cfg.db_path       = _cfg_str_in(kf, CFG_GROUP, "db_path",       "PURECVISOR_DB_PATH",
                                    PCV_DEFAULT_DB_PATH);
     g_cfg.log_level     = _cfg_str(kf, "log_level",     "PURECVISOR_LOG_LEVEL",
                                    PCV_DEFAULT_LOG_LEVEL);

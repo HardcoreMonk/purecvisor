@@ -89,6 +89,9 @@ test_security_policy_known_tool_paths_info(void)
     g_assert_cmpint(LSM_PROC("/usr/local/bin/purecvisorsd"), ==, PCV_SECURITY_SEVERITY_INFO);
 
     g_assert_cmpint(LSM_PROC(PCV_LXC_VOLUME_GUARD_HOOK), ==, PCV_SECURITY_SEVERITY_INFO);
+
+    g_assert_cmpint(LSM_PROC("/usr/bin/nmcli"), ==, PCV_SECURITY_SEVERITY_INFO);
+    g_assert_cmpint(LSM_PROC("/usr/local/bin/nmcli"), ==, PCV_SECURITY_SEVERITY_WARN);
 }
 
 static void

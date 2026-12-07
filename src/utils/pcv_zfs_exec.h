@@ -89,6 +89,21 @@ gboolean pcv_zfs_destroy_locked_short(const gchar *flag, const gchar *target,
                                                                                   
                                              
                                                                           
+gboolean pcv_zfs_snapshot_locked(const gchar *snapshot, gchar **stderr_out, GError **error);
+gboolean pcv_zfs_snapshot_locked_short(const gchar *snapshot, gchar **stderr_out, GError **error);
+gboolean pcv_zfs_rollback_locked(const gchar *snapshot, gchar **stderr_out, GError **error);
+gboolean pcv_zfs_clone_locked(const gchar *snapshot, const gchar *dataset, gchar **stderr_out, GError **error);
+gboolean pcv_zfs_rename_try_locked(const gchar *from, const gchar *to, gchar **stderr_out, GError **error);
+
+typedef gboolean (*PcvZfsRunner)(const gchar * const *argv, gpointer data, GError **error);
+
+gboolean pcv_zfs_snapshot_locked_via(const gchar *snapshot, PcvZfsRunner run, gpointer data, GError **error);
+
+gboolean pcv_zfs_rename_undo(const gchar *from, const gchar *to, gchar **stderr_out, GError **error);
+
+typedef gboolean (*PcvZfsPoolSection)(const gchar *pool, GError **error);
+
+gboolean pcv_zfs_pool_destroy_section_short(const gchar *pool, PcvZfsPoolSection section, GError **error);
                      
    
 gboolean pcv_zfs_destroy_settling(const gchar *flag, const gchar *target, GError **error);

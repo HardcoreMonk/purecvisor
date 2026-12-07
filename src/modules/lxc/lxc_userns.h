@@ -393,6 +393,12 @@ gboolean pcv_lxc_userns_config_rewrite(const gchar *lxc_path, const gchar *name,
                                        gconstpointer data, GError **error);
 
    
+typedef struct {
+    const gchar *key;
+    const gchar *value;
+} PcvLxcEnvEdit;
+
+gchar *pcv_lxc_env_rewrite(const gchar *text, gconstpointer data, GError **error);
                               
                                                                                                    
                                                                                               

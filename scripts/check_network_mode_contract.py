@@ -81,14 +81,17 @@ def analyze(frontend: str, backend: str) -> list[str]:
     return errors
 
 
-def analyze_bootstrap(bootstrap: str) -> list[str]:
+def analyze_bootstrap(bootstrap: str, dhcp: str) -> list[str]:
                                              
     errors: list[str] = []
     body = function_body(bootstrap, "pcv_bootstrap_init_runtime_network")
     if not body:
         return ["Single Edge runtime network bootstrap 추출 실패"]
-    if "network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err)" not in body:
+    if "network_dhcp_converge_on_boot(def_br, def_cidr, &net_err)" not in body:
         errors.append("기본 NAT DHCP+DNS 재수렴 호출 누락")
+    converge = function_body(dhcp, "network_dhcp_converge_on_boot")
+    if "network_dhcp_start_ex(bridge_name, cidr, TRUE, NULL, &local)" not in converge:
+        errors.append("기동 수렴이 DNS를 켠 DHCP 기동을 하지 않음")
     if "dhcp_up" in body:
         errors.append("기본 NAT DHCP를 순간 생존값으로 건너뛰는 TOCTOU 게이트 잔존")
     return errors
@@ -149,13 +152,18 @@ void handle_network_mode_set_request(JsonObject *params) {
     good_bootstrap = """
 void pcv_bootstrap_init_runtime_network(void) {
   network_firewall_reconcile(&gfw_err);
-  if (network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err)) return;
+  if (network_dhcp_converge_on_boot(def_br, def_cidr, &net_err)) return;
+}
+"""
+    good_dhcp = """
+gboolean network_dhcp_converge_on_boot(const gchar *bridge_name, const gchar *cidr, GError **error) {
+  return network_dhcp_start_ex(bridge_name, cidr, TRUE, NULL, &local);
 }
 """
     failures: list[str] = []
     if analyze(good_fe, good_be):
         failures.append("일치 fixture를 거부함")
-    if analyze_bootstrap(good_bootstrap):
+    if analyze_bootstrap(good_bootstrap, good_dhcp):
         failures.append("DHCP 재수렴 bootstrap fixture를 거부함")
     if not analyze(good_fe.replace("'routed'", "'routed', 'bridge'"), good_be):
         failures.append("프론트 초과 enum을 허용함")
@@ -177,9 +185,13 @@ void pcv_bootstrap_init_runtime_network(void) {
             "network_dhcp_start(br, cidr, &dhcp_err);")):
         failures.append("PID 파일 생존 오판 회귀를 허용함")
     if not analyze_bootstrap(good_bootstrap.replace(
-            "if (network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err)) return;",
-            "if (!dhcp_up) { network_dhcp_start_ex(def_br, def_cidr, TRUE, NULL, &net_err); }")):
+            "if (network_dhcp_converge_on_boot(def_br, def_cidr, &net_err)) return;",
+            "if (!dhcp_up) { network_dhcp_converge_on_boot(def_br, def_cidr, &net_err); }"), good_dhcp):
         failures.append("bootstrap 순간 생존 TOCTOU 회귀를 허용함")
+    if not analyze_bootstrap(good_bootstrap.replace("network_dhcp_converge_on_boot", "network_dhcp_start"), good_dhcp):
+        failures.append("bootstrap 의 기동 수렴 호출 누락을 허용함")
+    if not analyze_bootstrap(good_bootstrap, good_dhcp.replace("cidr, TRUE,", "cidr, FALSE,")):
+        failures.append("DNS를 끈 기동 수렴을 허용함")
     good_net = {
         "network_firewall_nft.c": 'g_string_append(s, "flush chain " GFW_T " guest_input\\n");',
         "network_firewall.c": 'const gchar *argv[] = {"nft", "-f", "-", NULL};',
@@ -222,15 +234,16 @@ def main() -> int:
             for error in errors:
                 print(f"FAIL {error}")
             return 1
-        print("[check-network-mode-contract] self-test PASS: enum/DHCP/D2 반사실 15종")
+        print("[check-network-mode-contract] self-test PASS: enum/DHCP/D2 반사실 17종")
         return 0
 
     root = args.root.resolve()
     frontend_path = root / "ui/modules/network.js"
     backend_path = root / "src/modules/network/network_manager.c"
     bootstrap_path = root / "src/bootstrap/pcv_bootstrap_single.c"
+    dhcp_path = root / "src/modules/network/network_dhcp.c"
     if (not frontend_path.is_file() or not backend_path.is_file()
-            or not bootstrap_path.is_file()):
+            or not bootstrap_path.is_file() or not dhcp_path.is_file()):
         print("FAIL 계약 입력 파일 누락")
         return 1
     errors = analyze(
@@ -238,7 +251,7 @@ def main() -> int:
         backend_path.read_text(encoding="utf-8"),
     )
     bootstrap_text = bootstrap_path.read_text(encoding="utf-8")
-    errors.extend(analyze_bootstrap(bootstrap_text))
+    errors.extend(analyze_bootstrap(bootstrap_text, dhcp_path.read_text(encoding="utf-8")))
     network_dir = root / "src/modules/network"
     network_sources = {p.name: p.read_text(encoding="utf-8") for p in network_dir.glob("*.c")}
     errors.extend(analyze_guest_fw(network_sources, backend_path.read_text(encoding="utf-8"), bootstrap_text))

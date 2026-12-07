@@ -216,7 +216,7 @@
     "status": "tested"
   },
   "operator-resource-boundary": {
-    "description": "비ADMIN(OPERATOR·VIEWER)의 호스트 자원 참조(ISO·base image·OVA·저장 폴더·PCI·USB·브리지·오버레이 테넌트)는 서버가 정한 자기 테넌트에 허용된 등록 항목만 통과하고, 거절은 없는 경로와 남의 경로를 구분하지 않는 −32006 고정 문구와 감사 1행이다. ADMIN 요청은 판정 없이 원문 그대로 통과한다",
+    "description": "비ADMIN(OPERATOR·VIEWER)의 호스트 자원 참조(ISO·base image·OVA·저장 폴더·PCI·USB·브리지(vm.start bridge_name 포함 — 이 갈래의 효과 시험은 tests/test_vm_start_bridge_gate.py)·오버레이 테넌트)는 서버가 정한 자기 테넌트에 허용된 등록 항목만 통과하고, 거절은 없는 경로와 남의 경로를 구분하지 않는 −32006 고정 문구와 감사 1행이다. ADMIN 요청은 판정 없이 원문 그대로 통과한다",
     "effect_assertion": "OPERATOR의 허용되지 않은 ISO 경로에 pcv_res_gate가 거짓을 돌려주고 응답은 경로를 담지 않은 −32006이며 감사가 정확히 1행(method·denied·−32006·target·source=resource)이다. 허용 항목은 정규 경로로 통과하고 빈 값·NULL은 감사·응답 없이 통과한다. 같은 파일의 decision_table·deny_messages_identical·check_admin_keeps_raw_value 시험이 ADMIN 무판정과 거절 문구 동일성을 함께 본다",
     "effect_test": "tests/test_resource_gate.c::test_gate_sends_forbidden_and_audits",
     "status": "tested"

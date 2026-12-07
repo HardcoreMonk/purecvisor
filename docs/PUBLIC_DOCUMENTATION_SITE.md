@@ -10,7 +10,7 @@
 
 ## 목적
 
-PureCVisor 2.2.1 공개 문서는 public GitHub 저장소에서 Astro와 Starlight로 빌드하고 GitHub
+PureCVisor 2.2.2 공개 문서는 public GitHub 저장소에서 Astro와 Starlight로 빌드하고 GitHub
 Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web UI runtime과 분리하면서
 `docs/GUIDE.md`의 숫자형 21개 장을 언어·분류·문서별 Starlight 정적 page로 분할한다.
 `docs/DATABASE_STRUCTURE.md`는 별도 작성 정본을 유지하면서 같은 reader의 독립 데이터베이스
@@ -136,7 +136,7 @@ Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web
   Workload·Network·Storage·Security 도메인에서 연결한다. 직접 HTTPS SVG도 같은 노드와 연결을 가진다.
   공개 DB 개수의 정본은 공개 소스에 실제 존재하는 10개(`docs/DATABASE_STRUCTURE.md`와 데이터베이스
   아키텍처 SVG)이며 다른 내부 배포판의 저장소 수와 혼용하지 않는다.
-- Hero는 왼쪽에 version 표식 `PURECVISOR 2.2.1 · SINGLE EDGE`, H1 "한 대의 Linux 서버를 가상화 플랫폼으로"
+- Hero는 왼쪽에 version 표식 `PURECVISOR 2.2.2 · SINGLE EDGE`, H1 "한 대의 Linux 서버를 가상화 플랫폼으로"
   (영어 "Turn one Linux server into a virtualization platform")와 소개 한 줄, 주 action "설치 가이드"·보조
   "서비스 영상 보기", 글자 링크 "5분 퀵스타트"와 배포 note를 두고, 오른쪽에 실제 Web UI 대시보드 화면을 둔다.
   화면은 견본 데이터로 찍은 WebP이며 사이트 테마(밝은/어두운)마다 한 장이 보인다(한국어판은 한국어 UI, 영어판은

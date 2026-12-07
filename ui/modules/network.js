@@ -440,6 +440,7 @@ async function renderNetworks(b, cachedList) {
           el('input', { 'aria-label': _L('포트 예: 80 또는 8080-8090', 'Port e.g. 80 or 8080-8090'), id: 'fw-port', class: 'input', placeholder: _L('포트 예: 80 또는 8080-8090', 'Port e.g. 80 or 8080-8090') }),
           el('input', { 'aria-label': _L('소스 CIDR', 'Source CIDR'), id: 'fw-source', class: 'input', placeholder: _L('소스 CIDR', 'Source CIDR'), value: '0.0.0.0/0' }),
           el('button', { class: 'btn btn-primary', onclick: 'fwAddRule()' }, _L('규칙 추가', 'Add rule'))),
+        el('div', { id: 'fw-add-msg', class: 'text-11 mb-8', role: 'alert' }),
         el('div', { id: 'fw-rules-list' })),
       el('div', { class: 'hc', style: 'min-width:0' },
         el('h4', { role: 'heading', 'aria-level': '3' }, _L('OVN ACL 운영 메모', 'OVN ACL operations note')),
@@ -1391,13 +1392,12 @@ async function fwAddRule() {
   var proto = document.getElementById('fw-protocol').value;
   var port = document.getElementById('fw-port').value.trim();
   var source = document.getElementById('fw-source').value.trim() || '0.0.0.0/0';
-  var portStart = 0, portEnd = 0;
-  if (port.includes('-')) { var ps = port.split('-'); portStart = parseInt(ps[0]); portEnd = parseInt(ps[1]); }
-  else if (port) { portStart = parseInt(port); portEnd = portStart; }
+  var ports = window.fwReadPorts(port, 'fw-add-msg');
+  if (!ports) return;
 
   var sgName = 'default';
   var r = await fetchPost(EP.RPC(), {jsonrpc:'2.0', method:'security_group.rule.add', params:{
-    name: sgName, direction: dir, protocol: proto, port_start: portStart, port_end: portEnd, source: source
+    name: sgName, direction: dir, protocol: proto, port_start: ports.start, port_end: ports.end, source: source
   }, id:'fw1'});
   if (r.error) { toast(r.error.message || 'Failed', false); return; }
   toast(_L('규칙 추가됨', 'Rule added'));

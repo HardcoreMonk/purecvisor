@@ -197,9 +197,9 @@ handle_auth_user_create(JsonObject       *params,
                                          
                                                     
        
-    const gchar *username = json_object_get_string_member(params, "username");
-    const gchar *password = json_object_get_string_member(params, "password");
-    const gchar *role_str = json_object_get_string_member(params, "role");
+    const gchar *username = pcv_rpc_params_get_string(params, "username");
+    const gchar *password = pcv_rpc_params_get_string(params, "password");
+    const gchar *role_str = pcv_rpc_params_get_string(params, "role");
 
       
                                                                                
@@ -515,7 +515,7 @@ handle_auth_user_delete(JsonObject       *params,
         return;
     }
 
-    const gchar *username = json_object_get_string_member(params, "username");
+    const gchar *username = pcv_rpc_params_get_string(params, "username");
     if (!username || !*username) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
@@ -625,8 +625,8 @@ handle_auth_role_set(JsonObject       *params,
         return;
     }
 
-    const gchar *username = json_object_get_string_member(params, "username");
-    const gchar *role_str = json_object_get_string_member(params, "role");
+    const gchar *username = pcv_rpc_params_get_string(params, "username");
+    const gchar *role_str = pcv_rpc_params_get_string(params, "role");
 
     if (!username || !*username || !role_str || !*role_str) {
         gchar *resp = pure_rpc_build_error_response(
@@ -697,6 +697,7 @@ handle_auth_role_set(JsonObject       *params,
     g_autofree gchar *transition = g_strdup_printf("%s->%s", pcv_rbac_role_to_str(previous),
                                                    pcv_rbac_role_to_str(role));
     pcv_audit_log(pcv_rpc_completion_actor(), "auth.role.set", username, "ok", 0, 0, transition);
+    pcv_ws_close_vnc_above_role(username, role);
 
     JsonObject *result_obj = json_object_new();
     json_object_set_string_member(result_obj, "username", username);
@@ -813,6 +814,7 @@ typedef enum {
     PCV_TOTP_SCOPE_OK = 0,
     PCV_TOTP_SCOPE_MISSING_USERNAME,                                    
     PCV_TOTP_SCOPE_FORBIDDEN,                                         
+    PCV_TOTP_SCOPE_BAD_USERNAME,
 } PcvTotpScopeResult;
 
 static PcvTotpScopeResult
@@ -822,13 +824,14 @@ _totp_self_scope_resolve(JsonObject *params, const gchar **out_target,
                                                             
                                                             
                                                       
-    const gchar *caller_sub = json_object_get_string_member_with_default(
-        params, "_pcv_caller_sub", NULL);
-    const gchar *req_username = json_object_get_string_member_with_default(
-        params, "username", "");
+    const gchar *caller_sub = pcv_rpc_params_get_string(params, "_pcv_caller_sub");
+    const gchar *req_username = NULL;
+    gboolean username_ok = pcv_rpc_params_get_opt_string(params, "username", "", &req_username);
 
     if (out_caller_sub) *out_caller_sub = caller_sub;
     if (out_denied_req) *out_denied_req = req_username;
+    if (!username_ok)
+        return PCV_TOTP_SCOPE_BAD_USERNAME;
 
     if (caller_sub && *caller_sub) {
         if (*req_username && g_strcmp0(req_username, caller_sub) != 0) {
@@ -850,6 +853,20 @@ _totp_self_scope_resolve(JsonObject *params, const gchar **out_target,
    
                            
                                            
+static gboolean
+_totp_scope_send_invalid(PcvTotpScopeResult scope, const gchar *rpc_id,
+                         UdsServer *server, GSocketConnection *connection)
+{
+    const gchar *message = scope == PCV_TOTP_SCOPE_BAD_USERNAME ? "username must be a string"
+        : scope == PCV_TOTP_SCOPE_MISSING_USERNAME
+            ? "username is required (no verified caller identity on this channel)" : NULL;
+    if (!message)
+        return FALSE;
+    gchar *resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, message);
+    pure_uds_server_send_response(server, connection, resp);
+    g_free(resp);
+    return TRUE;
+}
                  
                        
                            
@@ -866,14 +883,8 @@ handle_auth_totp_status(JsonObject       *params,
     const gchar *target = NULL, *caller_sub = NULL, *denied_req = NULL;
     PcvTotpScopeResult scope = _totp_self_scope_resolve(params, &target, &caller_sub, &denied_req);
 
-    if (scope == PCV_TOTP_SCOPE_MISSING_USERNAME) {
-        gchar *resp = pure_rpc_build_error_response(
-            rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "username is required (no verified caller identity on this channel)");
-        pure_uds_server_send_response(server, connection, resp);
-        g_free(resp);
+    if (_totp_scope_send_invalid(scope, rpc_id, server, connection))
         return;
-    }
     if (scope == PCV_TOTP_SCOPE_FORBIDDEN) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_FORBIDDEN,
@@ -929,7 +940,7 @@ handle_auth_totp_disable(JsonObject       *params,
         g_free(resp);
         return;
     }
-    const gchar *code = json_object_get_string_member(params, "code");
+    const gchar *code = pcv_rpc_params_get_string(params, "code");
     if (!code || !*code) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "code must be a non-empty string");
@@ -941,14 +952,8 @@ handle_auth_totp_disable(JsonObject       *params,
     const gchar *target = NULL, *caller_sub = NULL, *denied_req = NULL;
     PcvTotpScopeResult scope = _totp_self_scope_resolve(params, &target, &caller_sub, &denied_req);
 
-    if (scope == PCV_TOTP_SCOPE_MISSING_USERNAME) {
-        gchar *resp = pure_rpc_build_error_response(
-            rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "username is required (no verified caller identity on this channel)");
-        pure_uds_server_send_response(server, connection, resp);
-        g_free(resp);
+    if (_totp_scope_send_invalid(scope, rpc_id, server, connection))
         return;
-    }
     if (scope == PCV_TOTP_SCOPE_FORBIDDEN) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_FORBIDDEN,
@@ -1029,7 +1034,7 @@ handle_auth_totp_reset(JsonObject       *params,
         g_free(resp);
         return;
     }
-    const gchar *username = json_object_get_string_member(params, "username");
+    const gchar *username = pcv_rpc_params_get_string(params, "username");
     if (!username || !*username) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "username must be a non-empty string");
@@ -1039,8 +1044,7 @@ handle_auth_totp_reset(JsonObject       *params,
     }
 
                                                    
-    const gchar *caller_sub = json_object_get_string_member_with_default(
-        params, "_pcv_caller_sub", NULL);
+    const gchar *caller_sub = pcv_rpc_params_get_string(params, "_pcv_caller_sub");
 
     GError *err = NULL;
     if (!pcv_rbac_totp_disable(username, &err)) {
@@ -1094,7 +1098,7 @@ handle_auth_totp_recovery_regenerate(JsonObject       *params,
         g_free(resp);
         return;
     }
-    const gchar *code = json_object_get_string_member(params, "code");
+    const gchar *code = pcv_rpc_params_get_string(params, "code");
     if (!code || !*code) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "code must be a non-empty string");
@@ -1106,14 +1110,8 @@ handle_auth_totp_recovery_regenerate(JsonObject       *params,
     const gchar *target = NULL, *caller_sub = NULL, *denied_req = NULL;
     PcvTotpScopeResult scope = _totp_self_scope_resolve(params, &target, &caller_sub, &denied_req);
 
-    if (scope == PCV_TOTP_SCOPE_MISSING_USERNAME) {
-        gchar *resp = pure_rpc_build_error_response(
-            rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "username is required (no verified caller identity on this channel)");
-        pure_uds_server_send_response(server, connection, resp);
-        g_free(resp);
+    if (_totp_scope_send_invalid(scope, rpc_id, server, connection))
         return;
-    }
     if (scope == PCV_TOTP_SCOPE_FORBIDDEN) {
         gchar *resp = pure_rpc_build_error_response(
             rpc_id, PURE_RPC_ERR_FORBIDDEN,
@@ -1218,13 +1216,12 @@ void handle_apikey_create(JsonObject *params, const gchar *rpc_id,
                                    UdsServer *server, GSocketConnection *connection)
 {
                                                    
-    const gchar *client_name = params ? json_object_get_string_member_with_default(params, "name", NULL) : NULL;
+    const gchar *client_name = pcv_rpc_params_get_string(params, "name");
     if (!client_name || !*client_name)
-        client_name = params ? json_object_get_string_member_with_default(params, "client_name", NULL) : NULL;
+        client_name = pcv_rpc_params_get_string(params, "client_name");
     gint role = (params && json_object_has_member(params, "role"))
         ? (gint)json_object_get_int_member(params, "role") : 1;
-    const gchar *description = params
-        ? json_object_get_string_member_with_default(params, "description", NULL) : NULL;
+    const gchar *description = pcv_rpc_params_get_string(params, "description");
     gint64 expires_at = _apikey_parse_expires_at(params);
     if (!client_name || !*client_name) {
         gchar *r = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "name required");
@@ -1294,7 +1291,7 @@ void handle_apikey_list(JsonObject *params, const gchar *rpc_id,
 void handle_apikey_revoke(JsonObject *params, const gchar *rpc_id,
                                    UdsServer *server, GSocketConnection *connection)
 {
-    const gchar *cn = params ? json_object_get_string_member_with_default(params, "client_name", NULL) : NULL;
+    const gchar *cn = pcv_rpc_params_get_string(params, "client_name");
     if (!cn || !*cn) {
         gchar *r = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "client_name required");
         pure_uds_server_send_response(server, connection, r); g_free(r); return;
@@ -1318,7 +1315,7 @@ void handle_apikey_revoke(JsonObject *params, const gchar *rpc_id,
 void handle_session_revoke(JsonObject *params, const gchar *rpc_id,
                                     UdsServer *server, GSocketConnection *connection)
 {
-    const gchar *jti = params ? json_object_get_string_member_with_default(params, "jti", NULL) : NULL;
+    const gchar *jti = pcv_rpc_params_get_string(params, "jti");
     if (!jti) {
         gchar *r = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS, "jti required");
         pure_uds_server_send_response(server, connection, r); g_free(r); return;
@@ -1328,6 +1325,7 @@ void handle_session_revoke(JsonObject *params, const gchar *rpc_id,
                                                             
     gint64 exp = g_get_real_time() / G_USEC_PER_SEC + 900;
     pcv_jwt_blacklist_add(jti, exp);
+    pcv_ws_close_vnc_token(jti);
     gchar jti_masked[9];
     g_snprintf(jti_masked, sizeof(jti_masked), "%.8s", jti);
     const gchar *caller_sub = pcv_disp_dispatcher_caller_subject(params, connection);
@@ -1348,8 +1346,7 @@ void handle_session_revoke(JsonObject *params, const gchar *rpc_id,
 void handle_user_sessions_revoke(JsonObject *params, const gchar *rpc_id,
                                          UdsServer *server, GSocketConnection *connection)
 {
-    const gchar *username = params
-        ? json_object_get_string_member_with_default(params, "username", NULL) : NULL;
+    const gchar *username = pcv_rpc_params_get_string(params, "username");
     if (!username || !*username) {
         gchar *r = pure_rpc_build_error_response(rpc_id,
             PURE_RPC_ERR_INVALID_PARAMS, "username required");
@@ -1370,6 +1367,7 @@ void handle_user_sessions_revoke(JsonObject *params, const gchar *rpc_id,
     }
     pcv_audit_log((caller && *caller) ? caller : "-",
                   "auth.user.sessions.revoke", username, "ok", 0, 0, "local");
+    pcv_ws_close_vnc_sessions(username);
     JsonNode *n = json_node_new(JSON_NODE_NULL);
     gchar *r = pure_rpc_build_success_response(rpc_id, n);
     pure_uds_server_send_response(server, connection, r); g_free(r);

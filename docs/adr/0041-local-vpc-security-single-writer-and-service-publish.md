@@ -76,6 +76,16 @@ VPC는 다음 변경이나 reconcile이 그 상태를 볼 때까지 ACL이 없�
 
 검증: `tests/test_vpc_fence.c`.
 
+## 후속 결정 (2026-11, VM 시작·컨테이너 생성): 결정 7의 적용 진입점
+
+결정 7의 "raw NIC attach와 raw VM bridge 선택은 managed bridge를 거부한다"는 `vm.start`의 브리지 지정과 `container.create`에도 적용한다. 두 진입점은 `device.nic.attach`·`container.nic.attach`와 같은 판정 함수(`pcv_vpc_bridge_is_managed`)로 역할과 무관하게 −32002로 거절한다. 새 RPC·인자·설정·상태는 없다. 검증: `tests/test_vm_start_bridge_gate.py`, `/container/mode/vpc_managed_bridge_refused`, `tests/test_resource_wiring_contract.py`.
+
+## 후속 결정 (2026-11): attachment 의 MAC·IP 를 포트에 묶는다
+
+결정 3의 "attachment는 관리 MAC·IP binding과 anti-spoofing을 가진다"는 Linux backend에서 두 겹으로 강제한다. ① controller가 컴파일하는 bridge source guard는 그 bridge에 등록된 MAC·IP 쌍과 frame 종류를 제한한다. ② controller는 VPC NIC의 libvirt 정의에 배포판 필터 `clean-traffic`과 그 attachment의 IP를 선언하고, libvirt nwfilter가 그 NIC의 포트에 MAC·IP를 묶는다. 결정 1의 single writer는 유지한다 — managed bridge·gateway·DHCP·VPC nft 정책은 controller만 바꾸고, 포트별 규칙은 controller의 선언을 libvirt가 적용한 것이다. 적용의 성공은 필터 정의가 libvirt에 있고 선언이 정의에 저장된 것을 다시 읽어 확인한 것이다. 필터 정의는 제품 이름 공간이 아니며 제품은 만들거나 고치지 않는다. 필터가 없거나 선언할 수 없거나 다른 필터가 있으면 그 attachment를 격리한다(결정 4의 fail-closed 방향). 이미 실행 중인 VM에는 다음 완전한 종료·시작부터 적용된다. libvirt 스냅샷 되돌리기 뒤에도 같은 확인을 하며, 되돌리기가 VM을 실행 중으로 되살리면 같은 적용 시점을 따른다. 적용하지 못하면 되돌리기 요청은 실패로 끝나고 제품은 재기동을 요청하지 않는다. OVN backend는 이 개정의 대상이 아니다. 새 RPC·인자·설정 키·상태 파일은 없다.
+
+검증: `/vpc/nicfilter/…`, `tests/test_vpc_nic_filter.py`(생산 TU와 가짜 libvirt, 배선 호출 계약), `tests/test_vm_active_rollback.py`. 필터 존재 확인이나 선언 확인을 지우면 RED다.
+
 ## Verification
 
 same/cross-VPC, source spoofing, host input, raw bridge mutation, startup restore failure와
