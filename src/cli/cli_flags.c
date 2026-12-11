@@ -8,6 +8,7 @@
                                                        
                                                                      
                                                                         
+                                                                     
   
                        
                                                             
@@ -135,6 +136,51 @@ static const FlagSpec SPECS[] = {
     {"vpc", NULL, "", SELF, 0},
 };
 
+  
+                                             
+                                                                     
+                                                                                       
+                                                                                    
+                                                                     
+                                                                   
+   
+                                                                      
+                                      
+static const struct { const char *object; const char *action; int min_argc; } SELF_HELP_GUARDED[] = {
+    {"vm", "owner", 4}, {"vpc", "pool-set", 4}, {"auth", "retire-name", 3},
+    {"resource", "unregister", 3}, {"resource", "grant", 4}, {"resource", "revoke", 4}, {"resource", "register", 5},
+    {"vm", "usb-attach", 5},
+};
+
+static gboolean
+_is_help_word(const char *token)
+{
+    return g_strcmp0(token, "--help") == 0 || g_strcmp0(token, "-h") == 0;
+}
+
+                                                      
+static const char *
+_help_in_name_slot(int argc, char **argv, FlagRule rule, int index)
+{
+    int last = -1;                         
+    if (rule == FREE_AT && index == 2)
+        last = 2;                                                              
+    else if (rule == NAMES)
+        last = index;
+    else if (rule == SELF) {
+        for (gsize i = 0; i < G_N_ELEMENTS(SELF_HELP_GUARDED); i++) {
+            if (g_strcmp0(argv[0], SELF_HELP_GUARDED[i].object) == 0 && g_strcmp0(argv[1], SELF_HELP_GUARDED[i].action) == 0 &&
+                argc >= SELF_HELP_GUARDED[i].min_argc)
+                last = argc - 1;
+        }
+    }
+    for (int i = 2; i <= last && i < argc; i++) {
+        if (_is_help_word(argv[i]))
+            return argv[i];
+    }
+    return NULL;
+}
+
                                                                               
 static const FlagSpec *
 _find_spec(const char *object, const char *action)
@@ -198,6 +244,12 @@ cli_flags_check(int argc, char **argv)
     const char *flags = spec ? spec->flags : "";
     FlagRule rule = spec ? spec->rule : PLAIN;
     int index = spec ? spec->index : 0;
+    const char *help_word = _help_in_name_slot(argc, argv, rule, index);
+    if (help_word) {
+        g_printerr("%s[!] %s %s: %s is a help request, not a name; nothing was sent. Usage: pcvctl %s --help%s\n",
+                   ce(CYBER_RED), argv[0], argv[1], help_word, argv[0], ce(CYBER_RESET));
+        return FALSE;
+    }
     if (rule == SELF) return TRUE;
 
     int leading = 0;

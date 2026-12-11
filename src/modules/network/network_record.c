@@ -10,8 +10,10 @@
 #include "modules/dispatcher/rpc_utils.h"
 #include "vpc/vpc_manager.h"
 #include <errno.h>
+#include <string.h>
 #include <gio/gio.h>
 #include <glib/gstdio.h>
+#include <json-glib/json-glib.h>
 #include <sys/stat.h>
 #include "utils/pcv_log.h"
 #include "utils/pcv_validate.h"
@@ -133,4 +135,77 @@ pcv_network_qos_refuse_remove(const gchar *iface, const gchar *direction, const 
     if (pcv_network_qos_rules_has(iface, direction))
         return FALSE;
     return pcv_network_qos_refuse_foreign_iface(iface, rpc_id, server, connection);
+}
+
+                                     
+static const gchar *
+_ovs_json_string(JsonArray *array, guint index)
+{
+    JsonNode *node = json_array_get_element(array, index);
+    return node && JSON_NODE_HOLDS_VALUE(node) && json_node_get_value_type(node) == G_TYPE_STRING
+        ? json_node_get_string(node) : NULL;
+}
+
+                             
+static JsonArray *
+_ovs_json_array(JsonArray *array, guint index)
+{
+    JsonNode *node = json_array_get_element(array, index);
+    return node && JSON_NODE_HOLDS_ARRAY(node) ? json_node_get_array(node) : NULL;
+}
+
+                                                                             
+PcvOvsDeleteVerdict
+pcv_network_ovs_delete_judge(const gchar *find_json, const gchar *bridge_name, gchar **condition_out)
+{
+    *condition_out = NULL;
+    g_autoptr(JsonParser) parser = json_parser_new();
+    if (!find_json || !json_parser_load_from_data(parser, find_json, -1, NULL))
+        return PCV_OVS_DELETE_UNREADABLE;
+    JsonNode *root = json_parser_get_root(parser);
+    if (!root || !JSON_NODE_HOLDS_OBJECT(root))
+        return PCV_OVS_DELETE_UNREADABLE;
+    JsonObject *table = json_node_get_object(root);
+    JsonNode *headings_node = json_object_get_member(table, "headings");
+    JsonNode *data_node = json_object_get_member(table, "data");
+    if (!headings_node || !JSON_NODE_HOLDS_ARRAY(headings_node) || !data_node || !JSON_NODE_HOLDS_ARRAY(data_node))
+        return PCV_OVS_DELETE_UNREADABLE;
+    JsonArray *headings = json_node_get_array(headings_node);
+    JsonArray *data = json_node_get_array(data_node);
+    if (json_array_get_length(headings) != 2 || g_strcmp0(_ovs_json_string(headings, 0), "name") != 0
+        || g_strcmp0(_ovs_json_string(headings, 1), "external_ids") != 0)
+        return PCV_OVS_DELETE_UNREADABLE;
+    if (json_array_get_length(data) == 0)
+        return PCV_OVS_DELETE_ABSENT;
+
+    JsonArray *row = json_array_get_length(data) == 1 ? _ovs_json_array(data, 0) : NULL;
+    if (!row || json_array_get_length(row) != 2 || g_strcmp0(_ovs_json_string(row, 0), bridge_name) != 0)
+        return PCV_OVS_DELETE_UNREADABLE;
+    JsonArray *ids = _ovs_json_array(row, 1);
+    if (!ids || json_array_get_length(ids) != 2 || g_strcmp0(_ovs_json_string(ids, 0), "map") != 0)
+        return PCV_OVS_DELETE_UNREADABLE;
+    JsonArray *pairs = _ovs_json_array(ids, 1);
+    if (!pairs)
+        return PCV_OVS_DELETE_UNREADABLE;
+
+    const gchar *overlay_owner = NULL;
+    const gchar *product_owner = NULL;
+    for (guint i = 0; i < json_array_get_length(pairs); i++) {
+        JsonArray *pair = _ovs_json_array(pairs, i);
+        if (!pair || json_array_get_length(pair) != 2)
+            return PCV_OVS_DELETE_UNREADABLE;
+        const gchar *key = _ovs_json_string(pair, 0);
+        const gchar *value = _ovs_json_string(pair, 1);
+        if (!key || !value)
+            return PCV_OVS_DELETE_UNREADABLE;
+        if (strcmp(key, "pcv_overlay_owner") == 0)
+            overlay_owner = value;
+        else if (strcmp(key, "purecvisor-owner") == 0)
+            product_owner = value;
+    }
+    if (overlay_owner && *overlay_owner)
+        return PCV_OVS_DELETE_OVERLAY;
+    if (g_strcmp0(product_owner, "dpdk-bridge") == 0)
+        *condition_out = g_strdup("external_ids:purecvisor-owner=dpdk-bridge");
+    return *condition_out ? PCV_OVS_DELETE_OWNED : PCV_OVS_DELETE_REFUSED;
 }

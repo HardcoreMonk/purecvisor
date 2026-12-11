@@ -68,6 +68,7 @@ from rpc_extract import (read, strip_comments, is_source_js,
 ROOT = Path(__file__).resolve().parent.parent
 CONTRACTS = ROOT / "contracts"
 HANDLER_GLOBS = ["src/modules/dispatcher/handler_*.c", "src/modules/network/network_manager.c",
+                 "src/modules/network/network_ovs_delete.c",
                  "src/api/dispatcher*.c"]
 CLI_C = ROOT / "src" / "cli" / "purecvisorctl.c"
 IGNORED_BASELINE = ROOT / "scripts" / "rpc_param_ignored_baseline.txt"

@@ -4057,65 +4057,6 @@ void handle_network_ovs_create_request(JsonObject *params, const gchar *rpc_id,
                                               
                                               
    
-void handle_network_ovs_delete_request(JsonObject *params, const gchar *rpc_id,
-                                       UdsServer *server, GSocketConnection *connection)
-{
-    const gchar *br = json_object_has_member(params, "bridge")
-        ? json_object_get_string_member(params, "bridge") : NULL;
-    if (!br || br[0] == '\0') {
-        gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "Missing parameter: bridge");
-        pure_uds_server_send_response(server, connection, err);
-        g_free(err); return;
-    }
-
-                                                           
-    if (!pcv_validate_bridge_name(br)) {
-        gchar *err = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_INVALID_PARAMS,
-            "Invalid bridge name");
-        pure_uds_server_send_response(server, connection, err);
-        g_free(err); return;
-    }
-
-    const gchar *argv[] = {"ovs-vsctl", "--if-exists", "del-br", br, NULL};
-    gchar *std_err = NULL;
-    GError *error = NULL;
-
-    if (!pcv_spawn_sync(argv, NULL, &std_err, &error)) {
-        gchar *msg = g_strdup_printf("OVS bridge delete failed: %s",
-            error ? error->message : (std_err ? std_err : "unknown"));
-        gchar *err_resp = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_ZFS_OPERATION, msg);
-        pure_uds_server_send_response(server, connection, err_resp);
-        g_free(err_resp); g_free(msg);
-        if (error) g_error_free(error);
-        g_free(std_err); return;
-    }
-    g_free(std_err);
-
-    g_message("[OVS] Bridge '%s' deleted.", br);
-
-    JsonObject *res = json_object_new();
-    json_object_set_string_member(res, "status", "success");
-    json_object_set_string_member(res, "bridge", br);
-    JsonNode *node = json_node_new(JSON_NODE_OBJECT);
-    json_node_take_object(node, res);
-    gchar *resp = pure_rpc_build_success_response(rpc_id, node);
-    pure_uds_server_send_response(server, connection, resp);
-    g_free(resp);
-}
-
-                                                                  
-  
-             
-                                                       
-                                                                 
-  
-                                                   
-                                              
-                                    
-  
-                    
-                                                 
                                                                                   
   
                                               

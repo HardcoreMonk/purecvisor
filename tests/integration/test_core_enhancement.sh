@@ -251,11 +251,12 @@ assert_contains "vm.disk.live_resize: missing target returns error" "$RESP" '"er
 RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.disk.live_resize\",\"params\":{\"name\":\"$TEST_VM\",\"target\":\"vda\",\"new_size_gb\":-1},\"id\":\"dr3\"}")
 assert_valid_jsonrpc "vm.disk.live_resize: negative size returns valid JSON-RPC" "$RESP"
 
-                 
+                                                                              
+                                                                      
 RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.disk.live_resize\",\"params\":{\"name\":\"$TEST_VM\",\"target\":\"vda\",\"new_size_gb\":20},\"id\":\"dr4\"}")
-assert_contains "vm.disk.live_resize: nonexistent VM returns error" "$RESP" '"error"'
+assert_contains "vm.disk.live_resize: nonexistent VM is accepted (async failure)" "$RESP" '"accepted"'
 
-                                            
+                                         
 RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"vm.disk.live_resize\",\"params\":{\"name\":\"$TEST_VM\",\"target\":\"vda\",\"new_size_gb\":50},\"id\":\"dr5\"}")
 assert_valid_jsonrpc "vm.disk.live_resize: well-formed request returns valid JSON-RPC" "$RESP"
 

@@ -95,6 +95,16 @@ def specs():
     return found
 
 
+def spec_indexes():
+                                                                     
+    table = FLAGS_C[FLAGS_C.index("static const FlagSpec SPECS[]"):]
+    table = table[:table.index("\n};")]
+    page = re.search(r'#define SECURITY_PAGE "([^"]*)"', FLAGS_C).group(1)
+    table = re.sub(r'"\s*\n\s*"', "", table.replace("SECURITY_PAGE", f'"{page}"'))
+    return {(obj, None if action == "NULL" else action.strip('"')): int(index)
+            for obj, action, index in re.findall(r'\{"([\w-]+)", ("[\w-]+"|NULL), "[^"]*", \w+, (\d+)\}', table)}
+
+
 def spec_of(table, obj, action):
     return table.get((obj, action)) or table.get((obj, None)) or (set(), "PLAIN")
 
@@ -194,6 +204,59 @@ def main() -> int:
             proc, sent = run(daemon, temp, args)
             if not sent or "nothing was sent" in proc.stderr or (check and sent[0].get("params", {}).get(check[0]) != check[1]):
                 failures.append(f"보내야 한다: {args} sent={sent[:1]} {proc.stderr[:120]!r}")
+
+                                                                                        
+                                                                 
+        indexes = spec_indexes()
+        help_slots = [(obj, action, indexes[(obj, action)] if rule == "NAMES" else 2)
+                      for (obj, action), (_f, rule) in table.items()
+                      if action and (rule == "NAMES" or (rule == "FREE_AT" and indexes[(obj, action)] == 2))]
+                                                                                                     
+        self_guarded = {("vm", "owner"): 4, ("vpc", "pool-set"): 4, ("auth", "retire-name"): 3, ("resource", "unregister"): 3,
+                        ("resource", "grant"): 4, ("resource", "revoke"): 4, ("resource", "register"): 5, ("vm", "usb-attach"): 5}
+        if len(help_slots) < 20:
+            failures.append(f"도움말 자리 목록을 읽지 못했다: {len(help_slots)}")
+        for (obj, action), argc_min in self_guarded.items():
+            for word in ("--help", "-h"):
+                for pos in range(2, argc_min):
+                    args = [obj, action, *(["a1"] * (pos - 2)), word, *(["a1"] * (argc_min - pos - 1))]
+                    proc, sent = run(daemon, temp, args)
+                    if sent or proc.returncode != 2 or "help request" not in proc.stderr:
+                        failures.append(f"도움말 요청이 이름으로 나갔다: {args} rc={proc.returncode} sent={len(sent)} {proc.stderr[:100]!r}")
+            if argc_min > 3:                                                   
+                proc, sent = run(daemon, temp, [obj, action, "--help"])
+                if sent or proc.returncode != 2 or "help request" in proc.stderr or "Usage" not in proc.stdout + proc.stderr:
+                    failures.append(f"자기 사용법이 사라졌다: {obj} {action} --help rc={proc.returncode} {(proc.stdout + proc.stderr)[:100]!r}")
+        for obj, action, last in help_slots:
+            for word in ("--help", "-h"):
+                for pos in range(2, last + 1):
+                    args = [obj, action, *(["a1"] * (pos - 2)), word]
+                    proc, sent = run(daemon, temp, args)
+                    if sent or proc.returncode != 2 or "help request" not in proc.stderr:
+                        failures.append(f"도움말 요청이 이름으로 나갔다: {args} rc={proc.returncode} sent={len(sent)} {proc.stderr[:100]!r}")
+                                                                 
+                                                                                
+        allowed = {("vm", "guest-exec", p) for p in range(3, 7)} | {("container", "exec", 3), ("container", "env-set", 4), ("auth", "create", 4)}
+        for obj, action, _ in all_routes:
+            if (obj, action) in NOT_RPC:
+                continue
+            for word in ("--help", "-h"):
+                for pos in range(2, 7):
+                    args = [obj, action, *(["a1"] * (pos - 2)), word]
+                    proc, sent = run(daemon, temp, args)
+                    if sent and (obj, action, pos) not in allowed:
+                        failures.append(f"도움말 요청인데 RPC 가 나갔다: {args} -> {sent[0].get('method')}")
+                                                                            
+        for args in (["vm", "create", "v1", "--help"], ["vm", "create", "v1", "-h"], ["vm", "create", "v1", "--vcpu", "1", "--help"],
+                     ["vm", "create", "--help"]):
+            proc, sent = run(daemon, temp, args)
+            if sent or proc.returncode != 2 or "Usage: pcvctl vm create" not in proc.stdout:
+                failures.append(f"vm create 도움말이 아니다: {args} rc={proc.returncode} sent={len(sent)}")
+        for args in (["vm", "delete", "-x"], ["vm", "stop", "--helpx"], ["snapshot", "delete", "-x", "-h2"],
+                     ["container", "destroy", "-old"], ["auth", "delete", "-h2"], ["vm", "owner", "v1", "-x"]):
+            proc, sent = run(daemon, temp, args)
+            if not sent or "help request" in proc.stderr:
+                failures.append(f"'-' 이름은 계속 보내야 한다: {args} sent={len(sent)} {proc.stderr[:100]!r}")
 
                                                                                          
         bodies = handler_bodies()

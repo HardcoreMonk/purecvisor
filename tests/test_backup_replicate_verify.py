@@ -44,11 +44,17 @@ static GPtrArray *_list_all_snapshots(const gchar *vm)
     g_ptr_array_add(a, g_strdup("tank/vms/web@s2"));
     return a;
 }
+static const char *fake_mode;   /* argv[4]: inc(기본)|full — 원격에 증분 기준 스냅숏이 있는가 */
 static gboolean _remote_snapshot_exists(const gchar *u, const gchar *h, const gchar *s, GError **e)
-{ (void)u; (void)h; (void)s; (void)e; return TRUE; }
+{ (void)u; (void)h; (void)s; (void)e; return !(fake_mode && g_str_equal(fake_mode, "full")); }
 static GStrv pcv_repl_ssh_argv(const gchar *u, const gchar *h, const gchar * const *cmd)
 {
     gboolean verify = g_str_equal(cmd[0], "zfs");   /* 확인 명령은 zfs list, 수신은 sudo zfs recv */
+    if (!verify && cmd[1] && g_str_equal(cmd[1], "zfs") && cmd[2] && g_str_equal(cmd[2], "recv")) {
+        gchar *rj = g_strjoinv(" ", (gchar **)cmd);
+        printf("RECV %s\n", rj);
+        g_free(rj);
+    }
     if (verify && g_str_equal(fake_verify, "no-argv")) return NULL;
     GStrvBuilder *b = g_strv_builder_new();
     g_strv_builder_add(b, "fake-ssh");
@@ -77,6 +83,16 @@ static gboolean pcv_spawn_pipe_sync(const gchar * const *p, const gchar * const 
     (void)p; (void)c; (void)out; (void)err_out;
     puts("SEND");
     if (g_str_equal(fake_send, "ok")) return TRUE;
+    if (g_str_equal(fake_send, "broken")) {   /* 큰 스트림: 수신이 거절하고 끊어 splice 가 Broken pipe — 사유는 stderr 에만 */
+        if (err_out) *err_out = g_strdup_printf("%0480d\ncannot receive new filesystem stream: destination 'tank/vms/web' exists\nmust specify -F to overwrite it\n", 0);   /* 앞에 sshd 배너 480B — 사유가 뒤 300B 안에 들어야 한다 */
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "Error writing to file descriptor: Broken pipe");
+        return FALSE;
+    }
+    if (g_str_equal(fake_send, "modified")) {
+        if (err_out) *err_out = g_strdup("cannot receive incremental stream: destination tank/vms/web has been modified since most recent snapshot");
+        g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "recv rc 1");
+        return FALSE;
+    }
     g_set_error_literal(error, G_IO_ERROR, G_IO_ERROR_FAILED, "recv broke");
     return FALSE;
 }
@@ -89,7 +105,7 @@ static void _enforce_remote_retention(const gchar *pool, const gchar *vm, const 
 MAIN = r'''
 int main(int argc, char **argv)
 {
-    fake_send = argv[1]; fake_verify = argv[2]; fake_retention = atoi(argv[3]);
+    fake_send = argv[1]; fake_verify = argv[2]; fake_retention = atoi(argv[3]); fake_mode = argc > 4 ? argv[4] : "inc";
     GError *error = NULL;
     gboolean ok = pcv_backup_replicate("web", "peer.example", "repl", &error);
     printf("RESULT ok=%d\n", ok);
@@ -113,7 +129,7 @@ class ReplicateVerify(unittest.TestCase):
         source = Path(os.environ.get("PCV_REPL_BACKUP_SOURCE", ROOT / "src/modules/backup/backup_scheduler.c")).read_text()
         replicate = source[source.index("gboolean pcv_backup_replicate("):]
         replicate = replicate[:replicate.index("\n}\n") + 3]
-        code = ["#include <stdlib.h>", PREAMBLE, extract_function(source, "_verify_replication"), replicate, MAIN]
+        code = ["#include <stdlib.h>", PREAMBLE, extract_function(source, "_verify_replication"), _summary_src(), replicate, MAIN]
         unit = Path(build.name) / "unit.c"
         unit.write_text("\n".join(code))
         cls.binary = Path(build.name) / "unit"
@@ -160,6 +176,78 @@ class ReplicateVerify(unittest.TestCase):
         self.assertIn("RESULT ok=0", lines, lines)
         self.assertFalse(any(line.startswith(("VERIFY", "PRUNE")) for line in lines), lines)
         self.assertTrue(any("replication failed" in line and "recv broke" in line for line in lines), lines)
+
+
+def _summary_src() -> str:
+                                                                                             
+    return extract_function((ROOT / "src/modules/backup/replication_hostkey.c").read_text(), "pcv_repl_stderr_summary")
+
+
+def _build_unit(source: str) -> Path:
+                                                                               
+    build = tempfile.TemporaryDirectory(prefix="pcv-repl-recv-")
+    _KEEP.append(build)
+    replicate = source[source.index("gboolean pcv_backup_replicate("):]
+    replicate = replicate[:replicate.index("\n}\n") + 3]
+    code = ["#include <stdlib.h>", PREAMBLE, extract_function(source, "_verify_replication"), _summary_src(), replicate, MAIN]
+    unit = Path(build.name) / "unit.c"
+    unit.write_text("\n".join(code))
+    binary = Path(build.name) / "unit"
+    flags = shlex.split(subprocess.check_output(["pkg-config", "--cflags", "--libs", "gio-2.0"], text=True))
+    built = subprocess.run([os.environ.get("CC", "gcc-14"), "-std=gnu23", "-D_GNU_SOURCE", "-Wall", "-Wextra", "-Werror",
+                            "-Wno-unused-parameter", str(unit), "-o", str(binary), *flags], capture_output=True, text=True, timeout=60)
+    if built.returncode:
+        raise RuntimeError(built.stdout + built.stderr)
+    return binary
+
+
+_KEEP: list = []
+
+
+def _run(binary: Path, send="ok", verify="found", retention=0, mode="inc"):
+    r = subprocess.run([str(binary), send, verify, str(retention), mode], capture_output=True, text=True, timeout=20,
+                       preexec_fn=_no_core_dump)
+    assert r.returncode == 0, r.stdout + r.stderr
+    return r.stdout.splitlines()
+
+
+class ReplicateRecvNoForce(unittest.TestCase):
+                                                                                             
+
+    @classmethod
+    def setUpClass(cls):
+        cls.src = (ROOT / "src/modules/backup/backup_scheduler.c").read_text()
+        cls.binary = _build_unit(cls.src)
+        cls.addClassCleanup(lambda: [b.cleanup() for b in _KEEP])
+
+    def test_recv_has_no_force_flag_full_and_incremental(self):
+        for mode in ("inc", "full"):
+            lines = _run(self.binary, mode=mode)
+            recv = [x for x in lines if x.startswith("RECV ")]
+            self.assertEqual(recv, ["RECV sudo zfs recv tank/vms/web"], (mode, lines))
+
+    def test_counterfactual_force_flag_is_detected(self):
+        bad = self.src.replace('{ "sudo", "zfs", "recv", dataset, NULL }', '{ "sudo", "zfs", "recv", "-F", dataset, NULL }', 1)
+        self.assertNotEqual(bad, self.src)
+        lines = _run(_build_unit(bad))
+        self.assertTrue(any(x.startswith("RECV ") and " -F " in x for x in lines), lines)
+
+    def test_remote_write_makes_incremental_fail_the_job(self):
+        lines = _run(self.binary, send="modified")
+        self.assertIn("RESULT ok=0", lines, lines)
+        self.assertFalse(any(x.startswith("PRUNE") for x in lines), lines)
+        self.assertTrue(any(x.startswith("ERROR ") and "Incremental replication failed" in x for x in lines), lines)
+        self.assertTrue(any(x.startswith("ERROR ") and "has been modified since most recent snapshot" in x for x in lines), lines)                   
+
+    def test_broken_pipe_keeps_the_remote_refusal_reason(self):
+        lines = _run(self.binary, send="broken", mode="full")
+        err = [x for x in lines if x.startswith("ERROR ")]
+        self.assertEqual(len(err), 1, lines)
+        self.assertIn("Broken pipe", err[0])
+        self.assertIn("destination 'tank/vms/web' exists", err[0])
+        self.assertIn("exists must specify -F to overwrite it", err[0])                            
+        self.assertLessEqual(len(err[0]), 700, err[0])
+        self.assertIn("UNLOCK", lines, lines)
 
 
 if __name__ == "__main__":

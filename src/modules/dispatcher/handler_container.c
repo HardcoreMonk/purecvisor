@@ -91,6 +91,8 @@
 #include "purecvisor/pcv_validate.h"
 #include "modules/core/vm_state.h"
 #include "modules/audit/pcv_audit.h"
+#include "modules/resource/resource_gate.h"                                          
+#include "modules/resource/vm_read_scope.h"
 #include "api/drain.h"                                                       
 #include "api/uds_server.h"
 #include "api/ws_server.h"
@@ -383,8 +385,8 @@ _on_create_done(GObject *src __attribute__((unused)), GAsyncResult *res, gpointe
                   ctx->base->name, err_msg);
         pcv_audit_log(pcv_drain_task_actor(res), "container.create", ctx->base->name, "fail",
                       PURE_RPC_ERR_ZFS_OPERATION, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.create",
-                                      "failed", err_msg);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.create",
+                                      "failed", err_msg, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
         if (error) g_error_free(error);
     } else {
         g_info("container.create succeeded for '%s'", ctx->base->name);
@@ -394,8 +396,8 @@ _on_create_done(GObject *src __attribute__((unused)), GAsyncResult *res, gpointe
         pcv_lxc_stamp_owner(ctx->base->name, ctx->owner_sub);
         pcv_audit_log(pcv_drain_task_actor(res), "container.create", ctx->base->name, "ok",
                       0, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.create",
-                                      "completed", NULL);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.create",
+                                      "completed", NULL, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
     }
     g_free(job_id);
     _create_ctx_free(ctx);
@@ -589,15 +591,15 @@ _on_destroy_done(GObject *src __attribute__((unused)), GAsyncResult *res, gpoint
                   ctx->name, err_msg);
         pcv_audit_log(pcv_drain_task_actor(res), "container.destroy", ctx->name, "fail",
                       PURE_RPC_ERR_ZFS_OPERATION, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.destroy",
-                                      "failed", err_msg);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.destroy",
+                                      "failed", err_msg, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
         if (error) g_error_free(error);
     } else {
         g_info("container.destroy succeeded for '%s'", ctx->name);
         pcv_audit_log(pcv_drain_task_actor(res), "container.destroy", ctx->name, "ok",
                       0, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.destroy",
-                                      "completed", NULL);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.destroy",
+                                      "completed", NULL, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
     }
     g_free(job_id);
     _ctx_free(ctx);
@@ -712,15 +714,15 @@ _on_start_done(GObject *src __attribute__((unused)), GAsyncResult *res, gpointer
                   ctx->name, err_msg);
         pcv_audit_log(pcv_drain_task_actor(res), "container.start", ctx->name, "fail", g_error_matches(error, G_IO_ERROR,
                       G_IO_ERROR_NOT_SUPPORTED) ? PURE_RPC_ERR_INTERNAL_ERROR : PURE_RPC_ERR_ZFS_OPERATION, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.start",
-                                      "failed", err_msg);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.start",
+                                      "failed", err_msg, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
         if (error) g_error_free(error);
     } else {
         g_info("container.start succeeded for '%s'", ctx->name);
         pcv_audit_log(pcv_drain_task_actor(res), "container.start", ctx->name, "ok",
                       0, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.start",
-                                      "completed", NULL);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.start",
+                                      "completed", NULL, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
     }
     g_free(job_id);
     _ctx_free(ctx);
@@ -759,7 +761,7 @@ pcv_container_start_report_rejected(const gchar *name, PcvCtrStartSubmit why, co
     pcv_audit_log(actor, "container.start", name, denied ? "denied" : "fail",
                   denied ? PURE_RPC_ERR_CONFLICT : PURE_RPC_ERR_BUSY, 0, "local");
     g_autofree gchar *job_id = g_strdup_printf("container.start:%s", name);
-    pcv_ws_broadcast_job_complete(job_id, "container.start", "failed", reason);
+    pcv_ws_broadcast_job_complete_scoped(job_id, "container.start", "failed", reason, actor, (actor && g_strcmp0(actor, pcv_rpc_completion_actor()) == 0) ? pcv_rpc_completion_actor_tenant() : NULL);
     g_warning("container.start submit rejected for '%s': %s", name, reason);
 }
 
@@ -869,15 +871,15 @@ _on_stop_done(GObject *src __attribute__((unused)), GAsyncResult *res, gpointer 
                   ctx->name, err_msg);
         pcv_audit_log(pcv_drain_task_actor(res), "container.stop", ctx->name, "fail",
                       PURE_RPC_ERR_ZFS_OPERATION, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.stop",
-                                      "failed", err_msg);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.stop",
+                                      "failed", err_msg, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
         if (error) g_error_free(error);
     } else {
         g_info("container.stop succeeded for '%s'", ctx->name);
         pcv_audit_log(pcv_drain_task_actor(res), "container.stop", ctx->name, "ok",
                       0, 0, "local");
-        pcv_ws_broadcast_job_complete(job_id, "container.stop",
-                                      "completed", NULL);
+        pcv_ws_broadcast_job_complete_scoped(job_id, "container.stop",
+                                      "completed", NULL, pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
     }
     g_free(job_id);
     _ctx_free(ctx);
@@ -964,7 +966,7 @@ handle_container_stop(JsonObject *params, const gchar *rpc_id,
                                                                                      
   
                           
-                                                                                 
+                                                                                           
                                                                          
   
                          
@@ -993,6 +995,18 @@ pcv_container_list_compute(JsonObject *params, PcvPollGuard *guard, GError **err
     for (guint i = 0; i < list->len; i++)
         json_array_add_object_element(arr, pcv_container_info_json(g_ptr_array_index(list, i)));
     g_ptr_array_unref(list);                                   
+
+                                                                                                      
+                                                                                               
+                                                    
+    {
+        PcvResCaller rc = { 0 };
+        pcv_res_caller_init(&rc, params, NULL);
+        PcvVmReadScope *scope = pcv_vm_read_scope_new(&rc);
+        pcv_res_caller_clear(&rc);
+        pcv_container_rows_filter_visible(arr, scope, pcv_lxc_read_owner);
+        pcv_vm_read_scope_free(scope);
+    }
 
                                                      
                                                                  
@@ -1223,7 +1237,7 @@ _on_snap_create_done(GObject *src __attribute__((unused)), GAsyncResult *res,
     GError       *error = NULL;
     gboolean ok = pcv_lxc_snapshot_create_finish(res, &error);
     g_autofree gchar *target = g_strdup_printf("%s:%s", ctx->name, ctx->str_param ? ctx->str_param : "");
-    const gint fail_code = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ? PURE_RPC_ERR_BUSY : PURE_RPC_ERR_INTERNAL_ERROR;
+    const gint fail_code = g_error_matches(error, G_IO_ERROR, G_IO_ERROR_TIMED_OUT) ? PURE_RPC_ERR_BUSY : PURE_RPC_ERR_INTERNAL_ERROR;                  
     pcv_audit_log(pcv_drain_task_actor(res), "container.snapshot.create", target, ok ? "ok" : "fail", ok ? 0 : fail_code, 0, "local");
     if (!ok)
         _send_error(ctx, fail_code, error ? error->message : "snapshot.create failed");
@@ -1743,8 +1757,8 @@ handle_container_env_set(JsonObject *params, const gchar *rpc_id,
         if (cfg_err) g_error_free(cfg_err);
         return;
     }
-                                                                 
-                                                                             
+                                                                           
+                                                                                                     
     g_autoptr(GMutexLocker) cfg_lock = g_mutex_locker_new(pcv_lxc_config_mutex());
     const PcvLxcEnvEdit env_edit = { key, value };
     GError *write_err = NULL;
@@ -1905,7 +1919,7 @@ handle_container_env_delete(JsonObject *params, const gchar *rpc_id,
         return;
     }
     g_autoptr(GMutexLocker) cfg_lock = g_mutex_locker_new(pcv_lxc_config_mutex());                             
-    const PcvLxcEnvEdit env_edit = { key, NULL };
+    const PcvLxcEnvEdit env_edit = { key, NULL };                                                        
     GError *write_err = NULL;
     gboolean saved = pcv_lxc_userns_config_rewrite(PCV_LXC_PATH, name, pcv_lxc_env_rewrite, &env_edit, &write_err);
     g_clear_pointer(&cfg_lock, g_mutex_locker_free);                  

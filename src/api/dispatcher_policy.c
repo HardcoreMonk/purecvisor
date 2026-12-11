@@ -681,6 +681,27 @@ pcv_disp_vm_read_needs_precheck(const gchar *method)
     return FALSE;
 }
 
+
+static const gchar *const k_container_read_methods[] = {
+    "container.metrics", "container.nic.list", "container.snapshot.list", "container.volume.list", "container.health.get", NULL
+};
+
+gboolean
+pcv_disp_container_method_is_read(const gchar *method)
+{
+    for (guint i = 0; method && k_container_read_methods[i]; i++) {
+        if (g_strcmp0(method, k_container_read_methods[i]) == 0)
+            return TRUE;
+    }
+    return FALSE;
+}
+
+gboolean
+pcv_disp_container_read_needs_precheck(const gchar *method)
+{
+    return pcv_disp_container_method_is_read(method) && g_strcmp0(method, "container.volume.list") != 0;
+}
+
 gboolean
 pcv_disp_vm_method_is_read(const gchar *method)
 {

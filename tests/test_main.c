@@ -142,6 +142,7 @@ void test_vm_config_history_worker_register(void);
 void test_vm_config_history_nudge_register(void);
 void test_vm_config_history_handler_register(void);
 void test_vm_read_filter_register(void);
+void test_container_read_scope_register(void);
 void test_vm_read_precheck_register(void);
 void test_vm_owner_register(void);
 void test_vm_owner_meta_register(void);
@@ -546,6 +547,7 @@ int main(int argc, char *argv[]) {
     test_vm_config_history_nudge_register();
     test_vm_config_history_handler_register();
     test_vm_read_filter_register();
+    test_container_read_scope_register();
     test_vm_read_precheck_register();
     test_vm_owner_register();
     test_vm_owner_meta_register();

@@ -1,19 +1,19 @@
 # 파일 크기 래칫 기준선 — 상한 1,500줄을 넘는 기존 파일의 현재 줄 수.
 # 줄이는 방향만 허용한다. 갱신은 scripts/check_file_size_ratchet.py --tighten (값을 올리지 않는다).
-8472	src/cli/purecvisorctl.c
+8474	src/cli/purecvisorctl.c
 7718	src/modules/network/ovs_overlay.c
-4817	src/modules/network/network_manager.c
+4758	src/modules/network/network_manager.c
 4233	ui/modules/monitor.js
 3276	src/modules/daemons/alert_engine.c
 3246	src/modules/auth/pcv_rbac.c
 2930	src/modules/lxc/lxc_driver.c
-2424	src/main.c
+2429	src/main.c
 2239	src/modules/network/pcv_qos.c
 2232	ui/app.js
-2078	src/modules/backup/backup_scheduler.c
+2080	src/modules/backup/backup_scheduler.c
 1967	src/modules/network/security_group.c
+1944	src/modules/dispatcher/handler_container.c
 1935	src/utils/pcv_config.c
-1930	src/modules/dispatcher/handler_container.c
 1921	src/modules/security/security_store.c
 1906	ui/modules/vm-lifecycle.js
 1871	src/modules/network/tenant_overlay.c

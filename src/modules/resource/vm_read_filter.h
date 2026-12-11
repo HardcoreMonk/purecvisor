@@ -58,10 +58,30 @@ void pcv_vm_read_view_clear(PcvVmReadView *v);
    
                                                                                                               
                                                                                                         
-                                                                        
+                                                                                                 
+                                                                                                       
+                       
                                                          
    
 void pcv_vm_read_filter_processes(PcvVmReadScope *s, const PcvVmOwnerMap *m, JsonArray *rows, gint top_n);
+
+   
+                                                                                                                                                
+                                          
+                                                                                           
+                                                   
+   
+gint pcv_vm_read_cgroup_container_name(const gchar *cgroup, gchar *out, gsize cap);
+
+   
+                                                                                                          
+                                                                                                             
+                                  
+   
+gboolean pcv_vm_read_container_name_visible(PcvVmReadScope *s, const gchar *name);
+
+                                                                          
+void pcv_vm_read_set_container_owner_fn_for_test(gchar *(*fn)(const gchar *name));
 
    
                                                                                                          

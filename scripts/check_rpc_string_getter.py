@@ -26,6 +26,7 @@ BASELINE_REL = "scripts/rpc_string_getter_baseline.txt"
                                                                              
 REQUEST_GLOBS = ("src/modules/dispatcher/*.c", "src/api/*.c")
 REQUEST_FILES = ("src/modules/network/network_manager.c",                                 
+                 "src/modules/network/network_ovs_delete.c",
                  "src/modules/network/security_group.c")                                                
                                                                       
 RECEIVERS = frozenset({"params", "p", "body"})

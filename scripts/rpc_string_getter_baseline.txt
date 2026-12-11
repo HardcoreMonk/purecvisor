@@ -2,7 +2,7 @@
 # 줄이는 방향만 허용한다. 갱신은 scripts/check_rpc_string_getter.py --tighten (값을 올리지 않는다).
 # 새 코드는 pcv_rpc_params_get_string/_opt_string(src/modules/dispatcher/rpc_utils.h)을 쓴다.
 38	src/modules/dispatcher/handler_overlay.c
-26	src/modules/network/network_manager.c
+25	src/modules/network/network_manager.c
 19	src/modules/dispatcher/handler_container.c
 17	src/modules/dispatcher/handler_accel.c
 14	src/modules/dispatcher/handler_vm_device.c
@@ -23,7 +23,6 @@
 4	src/modules/dispatcher/handler_daemon.c
 4	src/modules/dispatcher/handler_host_query.c
 4	src/modules/dispatcher/handler_vm_lifecycle.c
-3	src/api/dispatcher.c
 3	src/modules/dispatcher/handler_replication_hostkey.c
 3	src/modules/dispatcher/handler_vm_guest.c
 3	src/modules/dispatcher/handler_vm_rename.c

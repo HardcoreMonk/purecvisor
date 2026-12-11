@@ -122,6 +122,7 @@ SEAM_CALLS = {
     "network_firewall_reconcile": ("network_firewall_set_paths_for_test", "운영 PCV_NETWORK_RUNDIR/guest-fw.json·meta 읽기와 덮어쓰기"),
                                                                                     
     "pcv_poll_async_submit": ("pcv_poll_async_set_spawn_fn_for_test", "운영 호스트에서 실제 zpool·zfs·ip·ss 명령 실행"),
+    "pcv_ovn_single_prepare_local": ("pcv_ovn_single_set_shell_fn_for_test", "운영 호스트의 OVS 전역 키 쓰기·ovn-controller 재시작"),
 }
 
                                                                      
@@ -150,6 +151,24 @@ KEYWORDS = {"if", "for", "while", "switch", "return", "sizeof", "do", "else"}
                                                            
 _FIXTURE_XML = "libvirt domain XML/argv 비교용 문자열 fixture — 경로를 열거나 실행하지 않는다"
 ALLOWLIST: dict[tuple[str, str, str], str] = {
+    ("tests/test_ovn.c", "test_ovn_keys_read_failure_writes_nothing", "ovs-vsctl set"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_brackets_means_unset", "ovs-vsctl set"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_brackets_means_unset", "systemctl restart"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_empty_writes_all", "ovs-vsctl set"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_empty_writes_all", "systemctl restart"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_all_same_no_write_no_restart", "ovs-vsctl set"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_one_differs_rest_empty_writes_nothing", "ovs-vsctl set"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_partial_same_writes_only_missing", "ovs-vsctl set"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
+    ("tests/test_ovn.c", "test_ovn_keys_partial_same_writes_only_missing", "systemctl restart"):
+        "가짜 셸(pcv_ovn_single_set_shell_fn_for_test)이 기록한 명령 문자열을 세기만 한다 — 실제 ovs-vsctl·systemctl 은 실행하지 않는다",
     ("tests/test_lxc_unit.c", "test_reset_failed_after_destroy_argv", "systemctl reset-failed"):
         "가짜 ops가 기록한 argv 비교용 문자열 — 실행하지 않음, fake run이 진짜 systemctl 경로를 대체한다",
     ("tests/test_backup_basic.c", "test_backup_incremental_result_json", "/var/lib/purecvisor"):

@@ -48,7 +48,7 @@
 #include "purecvisor/pcv_handler_util.h"
 #include "modules/network/security_group.h"
 #include "modules/dispatcher/handler_vm_internal.h"
-#include "modules/virt/vm_start_capacity.h"
+#include "modules/virt/vm_start_capacity.h"                                                           
 
 
                                                                                                       
@@ -515,7 +515,7 @@ _vm_delete_worker(GTask *task, gpointer src __attribute__((unused)),
       
                                       
       
-                                                            
+                                                                                   
                                                            
                                                              
                                                           
@@ -539,7 +539,7 @@ _vm_delete_worker(GTask *task, gpointer src __attribute__((unused)),
             g_free(reason);
             return;
         }
-
+                                                                                                
         if (pcv_vm_start_info_active(info.state) &&
             virDomainDestroy(dom) < 0) {
             const gchar *vir_message = virGetLastErrorMessage();
@@ -593,6 +593,8 @@ _vm_delete_worker(GTask *task, gpointer src __attribute__((unused)),
       
                                                        
                                                          
+                                                                                 
+                                             
       
                       
                                                                               
@@ -662,15 +664,15 @@ _vm_delete_worker(GTask *task, gpointer src __attribute__((unused)),
 
                                                                                       
                                                                 
-        gchar *zfs_stderr = NULL;
+                                                                                                 
+                                                                                                     
         GError *zfs_error = NULL;
-        if (!pcv_zfs_destroy_locked("-r", zfs_dataset, &zfs_stderr, &zfs_error)) {
+        if (!pcv_zfs_destroy_settling("-r", zfs_dataset, &zfs_error)) {
             zfs_success = FALSE;
             g_free(zfs_err_msg);
-            zfs_err_msg = g_strdup(zfs_stderr ? zfs_stderr : (zfs_error ? zfs_error->message : "zfs destroy failed"));
+            zfs_err_msg = g_strdup(zfs_error ? zfs_error->message : "zfs destroy failed");
         }
         g_clear_error(&zfs_error);
-        g_free(zfs_stderr);
     }
 
     if (!zfs_success) {

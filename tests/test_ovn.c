@@ -27,6 +27,7 @@
 #include <sys/stat.h>
 #include <unistd.h>
 #include "modules/network/ovs_overlay.h"
+#include "modules/network/ovn_manager.h"
 #if __has_include(<valgrind/valgrind.h>)
 #include <valgrind/valgrind.h>
 #else
@@ -4603,7 +4604,111 @@ static void test_overlay_shutdown_drains_restore_worker(void)
 
               
 
+static GPtrArray *g_ovk_log;
+static gint g_ovk_fail_get = -1;
+static gint g_ovk_err_code = 0;
+static const gchar *g_ovk_cur[4];
+static const gchar *const g_ovk_names[4] = { "ovn-remote", "system-id", "ovn-encap-type", "ovn-encap-ip" };
+
+static gboolean _ovk_shell(const gchar *cmd, gchar **out, GError **error) {
+    (void)error;
+    g_ptr_array_add(g_ovk_log, g_strdup(cmd));
+    if (out) *out = NULL;
+    if (g_str_has_prefix(cmd, "hostname")) { if (out) *out = g_strdup("ovk-host\n"); return TRUE; }
+    if (g_str_has_prefix(cmd, "ip route get")) { if (out) *out = g_strdup("192.0.2.10\n"); return TRUE; }
+    if (g_str_has_prefix(cmd, "ovn-sbctl")) { if (out) *out = g_strdup(""); return TRUE; }
+    if (strstr(cmd, "| tr")) {
+        if (out) *out = g_strdup(g_ovk_cur[1] ? g_ovk_cur[1] : "");
+        return TRUE;
+    }
+    if (g_str_has_prefix(cmd, "ovs-vsctl --if-exists get")) {
+        for (guint i = 0; i < 4; i++) {
+            gchar *tail = g_strdup_printf("external_ids:%s", g_ovk_names[i]);
+            gboolean hit = g_str_has_suffix(cmd, tail);
+            g_free(tail);
+            if (hit) {
+                if ((gint)i == g_ovk_fail_get) return FALSE;
+                if (out) *out = g_strdup(g_ovk_cur[i] ? g_ovk_cur[i] : "");
+                return TRUE;
+            }
+        }
+    }
+    return TRUE;
+}
+
+static guint _ovk_count(const gchar *prefix) {
+    guint n = 0;
+    for (guint i = 0; i < g_ovk_log->len; i++)
+        if (g_str_has_prefix(g_ptr_array_index(g_ovk_log, i), prefix)) n++;
+    return n;
+}
+
+static gboolean _ovk_run(const gchar *c0, const gchar *c1, const gchar *c2, const gchar *c3) {
+    g_ovk_cur[0] = c0; g_ovk_cur[1] = c1; g_ovk_cur[2] = c2; g_ovk_cur[3] = c3;
+    g_ovk_log = g_ptr_array_new_with_free_func(g_free);
+    pcv_ovn_single_set_shell_fn_for_test(_ovk_shell);
+    GError *err = NULL;
+    gboolean ok = pcv_ovn_single_prepare_local(&err);
+    pcv_ovn_single_set_shell_fn_for_test(NULL);
+    g_ovk_err_code = err ? err->code : 0;
+    g_clear_error(&err);
+    return ok;
+}
+
+static void test_ovn_keys_empty_writes_all(void) {
+    g_assert_true(_ovk_run(NULL, NULL, NULL, NULL));
+    g_assert_cmpuint(_ovk_count("ovs-vsctl set"), ==, 4);
+    g_assert_cmpuint(_ovk_count("systemctl restart ovn-controller"), ==, 1);
+    g_ptr_array_free(g_ovk_log, TRUE);
+}
+
+static void test_ovn_keys_all_same_no_write_no_restart(void) {
+    g_assert_true(_ovk_run("\"unix:/var/run/ovn/ovnsb_db.sock\"", "ovk-sys", "\"geneve\"", "\"192.0.2.10\""));
+    g_assert_cmpuint(_ovk_count("ovs-vsctl set"), ==, 0);
+    g_assert_cmpuint(_ovk_count("systemctl"), ==, 0);
+
+    g_assert_cmpuint(_ovk_count("ovn-appctl"), ==, 0);
+    g_ptr_array_free(g_ovk_log, TRUE);
+}
+
+static void test_ovn_keys_one_differs_rest_empty_writes_nothing(void) {
+    g_assert_false(_ovk_run(NULL, NULL, NULL, "\"198.51.100.7\""));
+    g_assert_cmpuint(_ovk_count("ovs-vsctl set"), ==, 0);
+    g_assert_cmpuint(_ovk_count("systemctl"), ==, 0);
+    g_assert_cmpint(g_ovk_err_code, ==, G_IO_ERROR_EXISTS);
+    g_ptr_array_free(g_ovk_log, TRUE);
+}
+
+static void test_ovn_keys_read_failure_writes_nothing(void) {
+    g_ovk_fail_get = 3;
+    g_assert_false(_ovk_run(NULL, NULL, NULL, NULL));
+    g_ovk_fail_get = -1;
+    g_assert_cmpuint(_ovk_count("ovs-vsctl set"), ==, 0);
+    g_assert_cmpuint(_ovk_count("systemctl"), ==, 0);
+    g_ptr_array_free(g_ovk_log, TRUE);
+}
+
+static void test_ovn_keys_brackets_means_unset(void) {
+    g_assert_true(_ovk_run("[]", "[]", "[]", "[]"));
+    g_assert_cmpuint(_ovk_count("ovs-vsctl set"), ==, 4);
+    g_assert_cmpuint(_ovk_count("systemctl restart ovn-controller"), ==, 1);
+    g_ptr_array_free(g_ovk_log, TRUE);
+}
+
+static void test_ovn_keys_partial_same_writes_only_missing(void) {
+    g_assert_true(_ovk_run("\"unix:/var/run/ovn/ovnsb_db.sock\"", "ovk-sys", NULL, NULL));
+    g_assert_cmpuint(_ovk_count("ovs-vsctl set"), ==, 2);
+    g_assert_cmpuint(_ovk_count("systemctl restart ovn-controller"), ==, 1);
+    g_ptr_array_free(g_ovk_log, TRUE);
+}
+
 void test_ovn_register(void) {
+    g_test_add_func("/ovn/keys/empty_writes_all", test_ovn_keys_empty_writes_all);
+    g_test_add_func("/ovn/keys/all_same_no_write_no_restart", test_ovn_keys_all_same_no_write_no_restart);
+    g_test_add_func("/ovn/keys/one_differs_rest_empty_writes_nothing", test_ovn_keys_one_differs_rest_empty_writes_nothing);
+    g_test_add_func("/ovn/keys/partial_same_writes_only_missing", test_ovn_keys_partial_same_writes_only_missing);
+    g_test_add_func("/ovn/keys/read_failure_writes_nothing", test_ovn_keys_read_failure_writes_nothing);
+    g_test_add_func("/ovn/keys/brackets_means_unset", test_ovn_keys_brackets_means_unset);
     g_test_add_func("/ovn/switch_list/empty",      test_ovn_switch_list_empty);
     g_test_add_func("/ovn/router_list/empty",      test_ovn_router_list_empty);
     g_test_add_func("/ovn/nat_list/empty",         test_ovn_nat_list_empty);

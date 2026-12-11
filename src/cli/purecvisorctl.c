@@ -172,8 +172,8 @@
 #endif
 
                                                                     
-#include "cli_flags.h"
-#include "cli_port.h"
+#include "cli_flags.h"                    
+#include "cli_port.h"                                              
 #include "cli_rpc.h"                                                                   
 #include "cli_output.h"                                      
 #include "cli_backup_hostkey.h"                                                    
@@ -183,13 +183,13 @@
 #include "cli_security_close.h"                                                                   
 #include "cli_agent_set.h"                                                                    
 #include "cli_secret_echo.h"                                                    
-#include "cli_vm_usb.h"
-#include "cli_auth_names.h"
-#include "cli_iso.h"
-#include "cli_vm_owner.h"
-#include "cli_host_device.h"
-#include "cli_monitor_diag.h"
-#include "cli_vm_config_history.h"
+#include "cli_vm_usb.h"                                                                                             
+#include "cli_auth_names.h"                                                                                        
+#include "cli_iso.h"                                                                     
+#include "cli_vm_owner.h"                                                            
+#include "cli_host_device.h"                                                                                           
+#include "cli_monitor_diag.h"                                                                          
+#include "cli_vm_config_history.h"                                                                  
 #include "modules/dispatcher/rpc_utils.h"                                  
 #include "modules/network/dpdk_manager.h"                               
 
@@ -202,7 +202,7 @@ static gchar *_cli_wait_job(const gchar *job_id, const gchar *label,
 
                                                                     
 
-  
+                                                                                                                       
                                                                
 
                                                                        
@@ -239,9 +239,11 @@ void cmd_vm_create(int argc, char *argv[]) {
                                                           
                                                           
                                                  
-    gboolean want_help = (argc < 3)
-        || g_strcmp0(argv[2], "--help") == 0
-        || g_strcmp0(argv[2], "-h") == 0;
+                                                                                  
+                                                                       
+    gboolean want_help = (argc < 3);
+    for (int i = 2; i < argc && !want_help; i++)
+        want_help = g_strcmp0(argv[i], "--help") == 0 || g_strcmp0(argv[i], "-h") == 0;
     if (want_help) {
         printf("%sUsage: pcvctl vm create <name>"
                " [--vcpu <n>] [--memory_mb <mb>] [--disk_size_gb <gb>]"
@@ -2547,12 +2549,12 @@ void cmd_auth_list(int argc __attribute__((unused)), char *argv[] __attribute__(
 
    
                    
-                                                                
+                                              
                
   
-                                     
-                        
-                                                 
+                                   
+                       
+   
 void cmd_auth_delete(int argc, char *argv[]) {
     if (argc < 3) {
         printf("%sUsage: pcvctl auth delete <username>%s\n",
@@ -3132,8 +3134,8 @@ void cmd_iso_eject(int argc, char *argv[]) {
     g_free(resp);
 }
 
-                                                                              
                                                                        
+                                                        
                                                                           
 
    
@@ -3286,7 +3288,7 @@ void cmd_vm_delete_status(int argc, char *argv[]) {
                                      
                                                          
                                        
-                                    
+                                                                                                                      
    
 void cmd_vm_memory_stats(int argc, char *argv[]) {
     if (argc < 3) {
@@ -3324,7 +3326,7 @@ void cmd_vm_memory_stats(int argc, char *argv[]) {
                               "available_kb","usable_kb","swap_in","swap_out"};
         const char *labels[] = {"Actual Balloon (KB)","RSS (KB)","Unused (KB)",
                                 "Available (KB)","Usable (KB)","Swap In","Swap Out"};
-        gchar vals[7][32];
+        gchar vals[7][32];                                    
         for (int i = 0; i < 7; i++) {
             if (json_object_has_member(res, keys[i])) g_snprintf(vals[i], 32, "%lld", (long long)json_object_get_int_member(res, keys[i]));
             else g_strlcpy(vals[i], "-", 32);
@@ -6623,8 +6625,8 @@ static void cmd_healing_history(int argc __attribute__((unused)), char *argv[] _
     g_object_unref(parser); g_free(r);
 }
 
-                                        
-                                                              
+                                                                       
+                            
                                                                           
 
 typedef struct {
@@ -8317,7 +8319,7 @@ static int batch_run(void) {
     const char *reject = NULL;
     while (cli_read_line(buf, sizeof(buf), stdin, &reject)) {
         lineno++;
-        if (reject) {
+        if (reject) {                                 
             g_printerr("%s[ERR line %d]%s line %s; not run\n", ce(CYBER_RED), lineno, ce(CYBER_RESET), reject);
             total_rc = PCV_CLI_EXIT_USAGE; continue;
         }

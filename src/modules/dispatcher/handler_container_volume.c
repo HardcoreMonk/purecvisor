@@ -26,6 +26,8 @@
 #include "purecvisor/pcv_validate.h"
 #include "modules/core/vm_state.h"
 #include "api/uds_server.h"
+#include "modules/dispatcher/dispatcher_shared.h"
+#include "modules/auth/pcv_rbac.h"
 
 #include <glib.h>
 #include <gio/gio.h>
@@ -309,6 +311,8 @@ handle_container_volume_list(JsonObject *params, const gchar *rpc_id,
     gchar *contents = NULL;
     JsonArray *arr = json_array_new();
 
+    const gboolean keep_host = pcv_disp_dispatcher_caller_role(params, conn) >= PCV_ROLE_ADMIN;
+
     if (g_file_get_contents(config_path, &contents, NULL, NULL)) {
         gchar **lines = g_strsplit(contents, "\n", -1);
         for (gint i = 0; lines[i]; i++) {
@@ -325,11 +329,7 @@ handle_container_volume_list(JsonObject *params, const gchar *rpc_id,
                                                    
                 gboolean ro = strstr(parts[3], "ro") != NULL;                                 
                 gchar *cpath = g_strdup_printf("/%s", parts[1]);                           
-                JsonObject *obj = json_object_new();
-                json_object_set_string_member(obj, "host_path", parts[0]);
-                json_object_set_string_member(obj, "container_path", cpath);
-                json_object_set_boolean_member(obj, "readonly", ro);
-                json_array_add_object_element(arr, obj);
+                json_array_add_object_element(arr, pcv_container_volume_row_json(parts[0], cpath, ro, keep_host));
                 g_free(cpath);
             }
             g_strfreev(parts);

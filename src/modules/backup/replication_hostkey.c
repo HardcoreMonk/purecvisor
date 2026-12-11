@@ -343,6 +343,23 @@ pcv_repl_hostkey_require(const gchar *target_node, GError **error)
     return FALSE;
 }
 
+   
+                                                                 
+                                                                                          
+                                                                                 
+                                                                             
+   
+gchar *
+pcv_repl_stderr_summary(const gchar *ssh_stderr)
+{
+    if (!ssh_stderr)
+        return NULL;
+    gsize n = strlen(ssh_stderr), skip = n > 300 ? n - 300 : 0;                                               
+    g_autofree gchar *s = g_utf8_make_valid(ssh_stderr + skip, (gssize)(n - skip));
+    g_strstrip(g_strdelimit(s, "\r\n\t", ' '));
+    return *s ? g_steal_pointer(&s) : NULL;
+}
+
                                                                             
 PcvReplHostkeyErrorCode
 pcv_repl_classify_ssh_stderr(const gchar *ssh_stderr)

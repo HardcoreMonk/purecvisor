@@ -200,6 +200,10 @@ JsonArray *pcv_ovn_dhcp_list(void);
                                    
 gboolean pcv_ovn_single_prepare_local(GError **error);
 
+typedef gboolean (*PcvOvnShellFn)(const gchar *cmd, gchar **out, GError **error);
+
+void pcv_ovn_single_set_shell_fn_for_test(PcvOvnShellFn fn);
+
                          
   
              

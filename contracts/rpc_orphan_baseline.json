@@ -23,7 +23,7 @@
     },
     "network.ovs.delete": {
       "reason": "future",
-      "note": "핸들러 실구현 network_manager.c:2045 handle_network_ovs_delete_request; 미배선. audit-interim.md:51 OVS 2.0 forward-decl."
+      "note": "핸들러 실구현 network_ovs_delete.c handle_network_ovs_delete_request; 미배선. audit-interim.md:51 OVS 2.0 forward-decl."
     },
     "network.ovs.vxlan.add": {
       "reason": "future",

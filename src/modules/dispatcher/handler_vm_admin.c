@@ -20,6 +20,7 @@
 #include "api/daemon_config_policy.h"
 #include "bootstrap/pcv_bootstrap.h"
 #include "modules/virt/vm_manager.h"
+#include "modules/virt/vm_overlay_boot.h"
 #include "modules/virt/cancellable_map.h"
 #include "modules/virt/vm_clone_plan.h"
 #include "modules/daemons/prometheus_exporter.h"
@@ -446,6 +447,14 @@ void handle_vm_autostart(JsonObject *params, const gchar *rpc_id,
     if (!dom) {
         virt_conn_pool_release(conn);
         gchar *r = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_NOT_FOUND, "VM not found");
+        pure_uds_server_send_response(server, connection, r); g_free(r); return;
+    }
+
+    if (has_enable && want_enable && pcv_vm_overlay_meta_state(dom) != PCV_OVERLAY_META_NONE) {
+        virDomainFree(dom);
+        virt_conn_pool_release(conn);
+        gchar *r = pure_rpc_build_error_response(rpc_id, PURE_RPC_ERR_CONFLICT,
+            "tenant-overlay VM does not support autostart (libvirt would start it without overlay wiring); start it with vm.start");
         pure_uds_server_send_response(server, connection, r); g_free(r); return;
     }
 

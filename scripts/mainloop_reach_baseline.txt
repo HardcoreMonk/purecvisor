@@ -180,11 +180,6 @@ main	route:tenant_overlay.detach_vm	spawn-bounded	_endpoint_teardown	pcv_spawn_s
 main	route:tenant_overlay.detach_vm	spawn-bounded	_run	pcv_spawn_sync_timeout
 main	route:tenant_overlay.detach_vm	spawn-bounded	network_dhcp_release_overlay_ip	pcv_spawn_sync_timeout
 main	route:tenant_overlay.detach_vm	spawn-bounded	pcv_tenant_overlay_wg_peer_remove	pcv_spawn_sync_timeout
-main	route:vm.autostart	libvirt	handle_vm_autostart	virDomainGetAutostart
-main	route:vm.autostart	libvirt	handle_vm_autostart	virDomainLookupByName
-main	route:vm.autostart	libvirt	handle_vm_autostart	virDomainLookupByUUIDString
-main	route:vm.autostart	libvirt	handle_vm_autostart	virDomainSetAutostart
-main	route:vm.autostart	pool	handle_vm_autostart	virt_conn_pool_acquire
 main	route:vm.batch	libvirt	_vm_start_prepare	virDomainGetInfo
 main	route:vm.batch	libvirt	handle_vm_batch	virDomainLookupByName
 main	route:vm.batch	libvirt	pure_virt_get_domain	virDomainLookupByName

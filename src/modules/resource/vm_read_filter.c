@@ -18,6 +18,7 @@
 #include "modules/auth/pcv_rbac.h"
 #include "modules/resource/resource_gate.h"
 #include "modules/security/security_store.h"                     
+#include "modules/lxc/lxc_owner.h"                                           
 #include "modules/virt/vm_owner.h"
 #include "utils/pcv_validate.h"                                   
 
@@ -121,6 +122,58 @@ _proc_row_domain_id(JsonObject *row)
     return id;
 }
 
+                                                               
+static gchar *(*g_ctr_owner_fn)(const gchar *name);
+
+                                                                                                    
+void
+pcv_vm_read_set_container_owner_fn_for_test(gchar *(*fn)(const gchar *name))
+{
+    g_ctr_owner_fn = fn;
+}
+
+                                                                                                                  
+                                                                                                                                                                                 
+                                                                                      
+gint
+pcv_vm_read_cgroup_container_name(const gchar *cgroup, gchar *out, gsize cap)
+{
+    static const struct { const gchar *pfx; const gchar stop; const gchar *sfx; } k[] = {
+        { "/lxc.payload.", '/', NULL }, { "/lxc.monitor.", '/', NULL }, { "/lxc/", '/', NULL }, { "/purecvisor-lxc@", '\0', ".service" },
+    };
+    if (!cgroup || !out || cap == 0)
+        return 0;
+    out[0] = '\0';
+    for (guint i = 0; i < G_N_ELEMENTS(k); i++) {
+        const gchar *p = strstr(cgroup, k[i].pfx);
+        if (!p)
+            continue;
+        p += strlen(k[i].pfx);
+        const gchar *end = k[i].sfx ? strstr(p, k[i].sfx) : strchr(p, k[i].stop);
+        gsize len = end ? (gsize)(end - p) : strlen(p);
+        if (len == 0 || len >= cap)
+            return -1;
+        memcpy(out, p, len);
+        out[len] = '\0';
+        return 1;
+    }
+    return 0;
+}
+
+                                                                                      
+gboolean
+pcv_vm_read_container_name_visible(PcvVmReadScope *s, const gchar *name)
+{
+    if (pcv_vm_read_scope_all(s))
+        return TRUE;
+    if (!name || !*name || !pcv_validate_vm_name(name))
+        return FALSE;
+    gchar *owner = (g_ctr_owner_fn ? g_ctr_owner_fn : pcv_lxc_read_owner)(name);
+    gboolean ok = owner && *owner && pcv_vm_read_visible(s, owner);
+    g_free(owner);
+    return ok;
+}
+
                                                                   
 void
 pcv_vm_read_filter_processes(PcvVmReadScope *s, const PcvVmOwnerMap *m, JsonArray *rows, gint top_n)
@@ -130,7 +183,16 @@ pcv_vm_read_filter_processes(PcvVmReadScope *s, const PcvVmOwnerMap *m, JsonArra
     if (!pcv_vm_read_scope_all(s)) {
         for (guint i = json_array_get_length(rows); i-- > 0;) {
             JsonObject *row = json_array_get_object_element(rows, i);
-            if (row && _proc_row_is_vm(row) && !pcv_vm_read_visible_domain_id(s, m, _proc_row_domain_id(row)))
+            if (!row)
+                continue;
+            if (_proc_row_is_vm(row) && !pcv_vm_read_visible_domain_id(s, m, _proc_row_domain_id(row))) {
+                json_array_remove_element(rows, i);
+                continue;
+            }
+                                                                                                 
+            gchar cname[256];
+            const gint kind = pcv_vm_read_cgroup_container_name(_str_member(row, "cgroup"), cname, sizeof cname);
+            if (kind != 0 && !(kind > 0 && pcv_vm_read_container_name_visible(s, cname)))
                 json_array_remove_element(rows, i);
         }
     }

@@ -28,6 +28,7 @@
 #include "modules/audit/pcv_audit.h"
 #include "modules/daemons/prometheus_exporter.h"
 #include "modules/daemons/vm_diag_view.h"
+#include "modules/resource/vm_read_filter.h"
 #include "modules/network/dpdk_manager.h"
 #include "modules/network/ovn_manager.h"
 #include "modules/virt/pcv_virt_open.h"
@@ -80,7 +81,9 @@ _append_registry_scoped(GString *prom, const gchar *reg, PcvVmReadScope *scope, 
         if (*l && *l != '#') {
             gchar vm[PCV_PROM_LABELS_MAX];
             const gint r = pcv_prom_labels_vm_value(l, vm, sizeof vm);
-            if (r != 0 && !strstr(l, "kind=\"container\""))
+            if (r != 0 && strstr(l, "kind=\"container\""))
+                keep = r > 0 && pcv_vm_read_container_name_visible(scope, vm);
+            else if (r != 0)
                 keep = r > 0 && (pcv_vm_read_visible_name(scope, map, vm) || pcv_vm_read_visible_uuid(scope, map, vm));
         }
         if (!keep)

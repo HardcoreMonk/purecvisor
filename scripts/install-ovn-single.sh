@@ -5,6 +5,10 @@
                                                              
                                                               
                                                     
+                                                                                   
+                                                                      
+                                                                                                                  
+                                                                                                                                   
  
                       
                                                      
@@ -110,25 +114,51 @@ fi
 ip -4 address show | grep -q "inet ${encap_ip}/" ||
     fail "encap IPv4 is not assigned to this host"
 
-system_id="$(strip_ovs_value "$(ovs-vsctl --if-exists get Open_vSwitch . external_ids:system-id)")"
+                                                                                     
+raw_system_id="$(ovs-vsctl --if-exists get Open_vSwitch . external_ids:system-id)"
+system_id="$(strip_ovs_value "$raw_system_id")"
 if [[ -z "$system_id" || "$system_id" == '[]' ]]; then
     system_id="$(hostname)"
 fi
 [[ "$system_id" =~ ^[A-Za-z0-9][A-Za-z0-9_.:-]*$ ]] ||
     fail "hostname/system-id contains unsupported characters"
 
-ovs-vsctl set Open_vSwitch . \
-    "external_ids:ovn-remote=unix:/var/run/ovn/ovnsb_db.sock" \
-    "external_ids:system-id=$system_id" \
-    "external_ids:ovn-encap-type=geneve" \
-    "external_ids:ovn-encap-ip=$encap_ip"
+                                                                   
+                                                                      
+declare -A want_keys=(
+    [ovn-remote]="unix:/var/run/ovn/ovnsb_db.sock"
+    [system-id]="$system_id"
+    [ovn-encap-type]="geneve"
+    [ovn-encap-ip]="$encap_ip"
+)
+pending_keys=()
+conflicts=0
+for key in ovn-remote system-id ovn-encap-type ovn-encap-ip; do
+    raw_current="$(ovs-vsctl --if-exists get Open_vSwitch . "external_ids:${key}")"                                      
+    current="$(strip_ovs_value "$raw_current")"
+    if [[ -z "$current" || "$current" == '[]' ]]; then
+        pending_keys+=("external_ids:${key}=${want_keys[$key]}")
+    elif [[ "$current" != "${want_keys[$key]}" ]]; then
+        printf 'REFUSED: OVS external_ids:%s already has a different value (current=%s wanted=%s) — not overwritten\n' \
+            "$key" "$current" "${want_keys[$key]}" >&2
+        conflicts=1
+    fi
+done
+(( conflicts == 0 )) || fail "OVS global key(s) differ; fix them by hand (ovs-vsctl set Open_vSwitch . external_ids:<key>=<value>) and run again"
+keys_written=0
+if (( ${#pending_keys[@]} > 0 )); then
+    ovs-vsctl set Open_vSwitch . "${pending_keys[@]}"
+    keys_written=1
+fi
 
 if systemctl list-unit-files ovn-host.service --no-legend 2>/dev/null | grep -q '^ovn-host.service'; then
     systemctl enable --now ovn-host.service
 else
     systemctl enable --now ovn-controller.service
 fi
-systemctl restart ovn-controller.service
+if (( keys_written )); then
+    systemctl restart ovn-controller.service
+fi
 
 for _ in $(seq 1 30); do
     if verify_ovn >/dev/null 2>&1; then

@@ -28,6 +28,7 @@
 #include <gio/gio.h>
 #include <json-glib/json-glib.h>
 #include "modules/dispatcher/rpc_utils.h"
+#include "modules/resource/vm_read_scope.h"
 #include "modules/lxc/lxc_driver.h"
 
 G_BEGIN_DECLS
@@ -80,6 +81,11 @@ typedef struct {
                                                      
    
 [[nodiscard]] JsonObject *pcv_container_info_json(const PcvLxcInfo *info);
+
+void pcv_container_rows_filter_visible(JsonArray *rows, PcvVmReadScope *scope, gchar *(*owner_fn)(const gchar *name));
+
+[[nodiscard]] JsonObject *pcv_container_volume_row_json(const gchar *host_path, const gchar *container_path, gboolean readonly,
+                                                        gboolean keep_host);
 
 typedef struct _UdsServer UdsServer;
 

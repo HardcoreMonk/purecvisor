@@ -105,6 +105,7 @@ static const struct { const gchar *method; PcvOffloadLane lane; } g_table[] = {
     { "vm.usb.detach", PCV_OFFLOAD_LANE_VM_DEVICE_MUTATE },
 
     { "vm.owner.set", PCV_OFFLOAD_LANE_VM_DEVICE_MUTATE },
+    { "vm.autostart", PCV_OFFLOAD_LANE_VM_DEVICE_MUTATE },
     { NULL, 0 },
 };
 

@@ -40,6 +40,9 @@ POLICY_ALL="pcv-policy-all-${RUN_ID}"
 POLICY_VM="pcv-policy-vm-${RUN_ID}"
 INVALID_POLICY="pcv-policy-bad-${RUN_ID}"
 MUTATION_STARTED=0
+                                                                                       
+                                           
+FIXTURE_PASSWORD="Pcv-Test-Fixture-1"
 
                                                     
 log()  { echo -e "${CYAN}[INFO]${NC} $*"; }
@@ -134,11 +137,11 @@ echo ""
 log "─── [1/3] RBAC 인증 테스트 ───"
 
                         
-RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$OP_USER\",\"password\":\"pass123\",\"role\":\"operator\"},\"id\":\"r1\"}")
+RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$OP_USER\",\"password\":\"$FIXTURE_PASSWORD\",\"role\":\"operator\"},\"id\":\"r1\"}")
 assert_contains "RBAC: operator 사용자 생성" "$RESP" "result"
 
                       
-RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$VIEW_USER\",\"password\":\"view456\",\"role\":\"viewer\"},\"id\":\"r2\"}")
+RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$VIEW_USER\",\"password\":\"$FIXTURE_PASSWORD\",\"role\":\"viewer\"},\"id\":\"r2\"}")
 assert_contains "RBAC: viewer 사용자 생성" "$RESP" "result"
 
              
@@ -155,8 +158,8 @@ RESP=$(send_rpc '{"jsonrpc":"2.0","method":"auth.user.list","params":{},"id":"r5
 assert_contains "RBAC: admin 역할 반영 확인" "$RESP" "admin"
 
                         
-RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$OP_USER\",\"password\":\"dup\",\"role\":\"viewer\"},\"id\":\"r6\"}")
-assert_contains "RBAC: 중복 사용자 에러" "$RESP" "error"
+RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$OP_USER\",\"password\":\"$FIXTURE_PASSWORD\",\"role\":\"viewer\"},\"id\":\"r6\"}")
+assert_contains "RBAC: 중복 사용자 에러" "$RESP" "already exists"
 
              
 RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.delete\",\"params\":{\"username\":\"$VIEW_USER\"},\"id\":\"r7\"}")
@@ -171,8 +174,8 @@ RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.delete\",\"params\"
 assert_contains "RBAC: operator fixture 정리" "$RESP" "result"
 
                          
-RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$BAD_USER\",\"password\":\"x\",\"role\":\"superadmin\"},\"id\":\"r10\"}")
-assert_contains "RBAC: 잘못된 역할 에러" "$RESP" "error"
+RESP=$(send_rpc "{\"jsonrpc\":\"2.0\",\"method\":\"auth.user.create\",\"params\":{\"username\":\"$BAD_USER\",\"password\":\"$FIXTURE_PASSWORD\",\"role\":\"superadmin\"},\"id\":\"r10\"}")
+assert_contains "RBAC: 잘못된 역할 에러" "$RESP" "Invalid role"
 
 echo ""
 

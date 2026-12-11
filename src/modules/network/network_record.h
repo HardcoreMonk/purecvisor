@@ -67,4 +67,25 @@ gboolean pcv_network_qos_refuse_foreign_iface(const gchar *iface, const gchar *r
 gboolean pcv_network_qos_refuse_remove(const gchar *iface, const gchar *direction, const gchar *rpc_id, UdsServer *server,
                                        GSocketConnection *connection);
 
+                                     
+typedef enum {
+    PCV_OVS_DELETE_ABSENT,                               
+    PCV_OVS_DELETE_OWNED,                                     
+    PCV_OVS_DELETE_OVERLAY,                                                
+    PCV_OVS_DELETE_REFUSED,                                
+    PCV_OVS_DELETE_UNREADABLE                                  
+} PcvOvsDeleteVerdict;
+
+   
+                                                                                                                  
+                                                                                           
+                                                                                                        
+                                                                                
+                                                                                                  
+                         
+                                                      
+   
+PcvOvsDeleteVerdict pcv_network_ovs_delete_judge(const gchar *find_json, const gchar *bridge_name,
+                                                 gchar **condition_out);
+
 G_END_DECLS

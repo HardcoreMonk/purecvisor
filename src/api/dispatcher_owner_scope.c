@@ -252,6 +252,43 @@ pcv_disp_vm_read_allowed(const gchar *method, JsonObject *params, GSocketConnect
 }
 
                                                                   
+static gchar *(*g_ctr_owner_lookup_fn)(const gchar *name);
+
+void pcv_disp_set_container_owner_lookup_for_test(gchar *(*fn)(const gchar *name));
+void
+pcv_disp_set_container_owner_lookup_for_test(gchar *(*fn)(const gchar *name))
+{
+    g_ctr_owner_lookup_fn = fn;
+}
+
+static gchar *_lookup_container_owner(const gchar *name);
+
+static const gchar k_container_read_deny_message[] = "Permission denied: container not found or not visible";
+
+gboolean
+pcv_disp_container_read_allowed(const gchar *method, JsonObject *params, GSocketConnection *connection, gchar **deny_message)
+{
+    (void)method;
+    PcvResCaller rc = { 0 };
+    pcv_res_caller_init(&rc, params, connection);
+    gboolean allowed = rc.role >= PCV_ROLE_ADMIN;
+    if (!allowed) {
+        const gchar *name = pcv_disp_json_string_member(params, "name");
+        if (name && *name && pcv_validate_vm_name(name)) {
+            gchar *owner = _lookup_container_owner(name);
+            if (owner && *owner) {
+                PcvVmReadScope *scope = pcv_vm_read_scope_new(&rc);
+                allowed = pcv_vm_read_visible(scope, owner);
+                pcv_vm_read_scope_free(scope);
+            }
+            g_free(owner);
+        }
+    }
+    pcv_res_caller_clear(&rc);
+    if (!allowed && deny_message)
+        *deny_message = g_strdup(k_container_read_deny_message);
+    return allowed;
+}
                                                       
                                      
                                                               
@@ -479,7 +516,7 @@ static gchar *
 _lookup_container_owner(const gchar *name)
 {
                                                             
-    return pcv_lxc_read_owner(name);
+    return g_ctr_owner_lookup_fn ? g_ctr_owner_lookup_fn(name) : pcv_lxc_read_owner(name);
 }
 
                                                                       

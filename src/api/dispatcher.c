@@ -536,7 +536,10 @@ _dispatch_owner_check(const gchar *method, JsonObject *params, const gchar *rpc_
         return TRUE;
     gchar *deny_message = NULL;
     gboolean allowed = TRUE;
-    if (pcv_disp_vm_method_is_read(method)) {
+    if (pcv_disp_container_method_is_read(method)) {
+
+        allowed = pcv_disp_container_read_allowed(method, params, connection, &deny_message);
+    } else if (pcv_disp_vm_method_is_read(method)) {
 
         allowed = pcv_disp_vm_read_allowed(method, params, connection, &deny_message);
     } else if (caller_role != PCV_ROLE_OPERATOR) {
@@ -659,7 +662,7 @@ void purecvisor_dispatcher_dispatch(PureCVisorDispatcher *self,
                                                              
     JsonObject *obj = (root && JSON_NODE_HOLDS_OBJECT(root))
                       ? json_node_get_object(root) : nullptr;
-    const gchar *method = obj ? json_object_get_string_member(obj, "method") : nullptr;
+    const gchar *method = pcv_rpc_params_get_string(obj, "method");
     if (!obj || !method) {
         gchar *ierr = pure_rpc_build_error_response(NULL, PURE_RPC_ERR_INVALID_REQUEST,
             "Invalid Request: root must be an object with a string 'method'");
@@ -691,10 +694,7 @@ void purecvisor_dispatcher_dispatch(PureCVisorDispatcher *self,
         }
     }
 
-    JsonObject *params = nullptr;
-    if (json_object_has_member(obj, "params")) {
-        params = json_object_get_object_member(obj, "params");
-    }
+    JsonObject *params = pcv_rpc_request_params(obj);
 
                                                             
                                                          
@@ -703,11 +703,11 @@ void purecvisor_dispatcher_dispatch(PureCVisorDispatcher *self,
     if (params) {
         if (!json_object_has_member(params, "vm_id") &&
              json_object_has_member(params, "name")) {
-            const gchar *alias = json_object_get_string_member(params, "name");
+            const gchar *alias = pcv_rpc_params_get_string(params, "name");
             if (alias) json_object_set_string_member(params, "vm_id", alias);
         } else if (!json_object_has_member(params, "name") &&
                     json_object_has_member(params, "vm_id")) {
-            const gchar *alias = json_object_get_string_member(params, "vm_id");
+            const gchar *alias = pcv_rpc_params_get_string(params, "vm_id");
             if (alias) json_object_set_string_member(params, "name", alias);
         }
     }
@@ -790,13 +790,16 @@ void purecvisor_dispatcher_dispatch(PureCVisorDispatcher *self,
         goto rpc_done;
     }
 
-    if (caller_role < PCV_ROLE_ADMIN && pcv_disp_vm_read_needs_precheck(method)) {
+
+    if (caller_role < PCV_ROLE_ADMIN &&
+        (pcv_disp_vm_read_needs_precheck(method) || pcv_disp_container_read_needs_precheck(method))) {
         const PcvRpcOffloadRequest preq = {
             .method = method, .rpc_id = rpc_id_str, .req_id = pcv_log_req_id_get(), .actor = audit_username,
             .actor_tenant = actor_tenant, .target = audit_target, .start_us = _rpc_start_us,
             .handler = (PcvDispatchHandler)g_hash_table_lookup(g_rpc_routes, method), .owner_check = _dispatch_owner_check,
             .finish = _rpc_finish, .parser = parser, .params = params, .server = server, .connection = connection };
-        if (!pcv_rpc_offload_submit_precheck(&preq, PCV_OFFLOAD_LANE_LIBVIRT_READ, _dispatch_continue_main)) {
+        if (!pcv_rpc_offload_submit_precheck(&preq, pcv_disp_container_read_needs_precheck(method)
+                                            ? PCV_OFFLOAD_LANE_SCOPE_READ : PCV_OFFLOAD_LANE_LIBVIRT_READ, _dispatch_continue_main)) {
             gchar *busy = g_strdup_printf("%s: server busy", method);
             gchar *err = pure_rpc_build_error_response(rpc_id_str, PURE_RPC_ERR_BUSY, busy);
             pure_uds_server_send_response(server, connection, err);

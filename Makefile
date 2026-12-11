@@ -216,6 +216,7 @@ COMMON_CORE_SRCS = \
     src/modules/virt/vm_create.c \
     src/modules/virt/vm_xml_build.c \
     src/modules/virt/vm_metadata.c \
+    src/modules/virt/vm_overlay_boot.c \
     src/modules/virt/vm_start_capacity.c \
     src/modules/virt/circuit_breaker.c \
     src/modules/daemons/alert_silence.c \
@@ -267,6 +268,7 @@ COMMON_CORE_SRCS = \
 COMMON_SINGLE_ALLOWED_NET_SRCS = \
     src/modules/network/network_manager.c \
     src/modules/network/network_record.c \
+    src/modules/network/network_ovs_delete.c \
     src/modules/network/pcv_qos_tenant_sweep.c \
     src/modules/network/network_qos_rules.c \
     src/modules/network/iface_guard.c \
@@ -673,6 +675,7 @@ TEST_COMMON_SRCS = \
     src/modules/dispatcher/handler_vm_config_history.c \
     tests/test_vm_read_filter.c \
     tests/test_vm_read_precheck.c \
+    tests/test_container_read_scope.c \
     tests/test_vm_owner.c \
     tests/test_vm_owner_meta.c \
     tests/test_process_monitor.c \
@@ -796,6 +799,7 @@ TEST_COMMON_SRCS = \
     src/utils/pcv_secure.c \
     src/modules/network/network_manager.c \
     src/modules/network/network_record.c \
+    src/modules/network/network_ovs_delete.c \
     src/modules/network/pcv_qos_tenant_sweep.c \
     src/modules/network/network_qos_rules.c \
     src/modules/network/iface_guard.c \
@@ -1118,6 +1122,8 @@ check-server-defect-contracts: check-vnc-proxy-lifetime check-vnc-flow-control $
 	@python3 tests/test_dhcp_boot_converge.py
 	@python3 tests/test_network_user_dns_refused.py
 	@python3 tests/test_network_delete_ownership.py
+	@python3 tests/test_ovs_delete_ownership.py
+	@python3 tests/test_dispatcher_params_contract.py
 	@python3 tests/test_container_env_write.py
 	@python3 tests/test_qos_foreign_iface_guard.py
 	@python3 -m pytest -q tests/test_vm_delete_job_contract.py
@@ -1132,6 +1138,8 @@ check-server-defect-contracts: check-vnc-proxy-lifetime check-vnc-flow-control $
 	@python3 tests/test_cli_auth_names.py
 	@python3 tests/test_cli_vm_owner.py
 	@python3 tests/test_vm_read_scope_contract.py
+	@python3 tests/test_container_read_scope_contract.py
+	@python3 tests/test_container_channel_scope_contract.py
 	@python3 tests/test_vm_config_history_nudge_contract.py
 	@python3 tests/test_vm_config_history_rpc_contract.py
 	@python3 tests/test_cli_vm_config_history.py
@@ -1140,6 +1148,7 @@ check-server-defect-contracts: check-vnc-proxy-lifetime check-vnc-flow-control $
 	@python3 tests/test_guest_exec_worker_fixture.py
 	@python3 tests/test_guest_exec_bounds_contract.py
 	@python3 tests/test_vm_boot_autostart_contract.py
+	@python3 tests/test_overlay_autostart_contract.py
 	@python3 tests/test_prom_flush_contract.py
 	@python3 tests/test_plugin_shutdown_contract.py
 	@python3 tests/test_plugin_api_export_contract.py
@@ -1152,6 +1161,13 @@ check-server-defect-contracts: check-vnc-proxy-lifetime check-vnc-flow-control $
 	@python3 tests/test_prom_exposition_contract.py
 	@python3 tests/test_prom_label_escape_contract.py
 	@python3 tests/test_config_backup_result.py
+	@python3 tests/test_async_audit_actor_contract.py
+	@python3 tests/test_contract_drift_cli_wiring.py
+	@python3 tests/test_mainloop_stop_cleanup_contract.py
+	@python3 tests/test_resource_registry_contract.py
+	@python3 tests/test_rest_login_contract.py
+	@python3 tests/test_snapshot_list_probe_contract.py
+	@python3 -m pytest -q tests/test_zfs_short_wait_contract.py
 
 
 

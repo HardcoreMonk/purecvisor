@@ -164,13 +164,13 @@ static gboolean pcv_spawn_sync(const gchar *const *argv, gchar **out, gchar **er
     }
     return TRUE;
 }
-/* pcv_zfs_destroy_locked 계약: 실패 때 stderr를 돌려준다(풀 락은 이 시험의 관심 밖). */
-static gboolean pcv_zfs_destroy_locked(const gchar *flag, const gchar *target, gchar **err, GError **error) {
-    (void)target; (void)error;
+/* pcv_zfs_destroy_settling 계약: 실패 때 GError 로 사유를 돌려준다(실제는 "zfs: <stderr>" 꼴, 재시도·풀 락은 이 시험의 관심 밖). */
+static gboolean pcv_zfs_destroy_settling(const gchar *flag, const gchar *target, GError **error) {
+    (void)target;
     disk_cleanup_calls++;
     last_destroy_flag = flag;
     if (zfs_destroy_ok) return TRUE;
-    if (err) *err = g_strdup("injected storage failure");
+    g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "zfs: injected storage failure");
     return FALSE;
 }
 /* pcv_spawn_sync_status 계약: 정상 종료면 코드와 무관하게 TRUE + exit_status, stderr는 빈 문자열이라도 non-NULL */
@@ -397,6 +397,7 @@ int main(int argc, char **argv) {
             g_assert_cmpuint(undefine_calls, ==, 1);
             g_assert_cmpuint(disk_cleanup_calls, ==, 1);
             g_assert_nonnull(strstr(error->message, "ZFS destroy failed"));
+            g_assert_nonnull(strstr(error->message, "zfs: injected storage failure"));   /* 사유 문구가 사용자에게 닿는다 */
         }
         if (unsupported || varstore || relative || xml_unavailable || fail_state) {
             g_assert_cmpuint(undefine_calls, ==, 0);

@@ -669,6 +669,58 @@ static void test_generic_delete_requires_product_record(void)
     g_free(base);
 }
 
+
+static void test_ovs_delete_judge(void)
+{
+#define OVS_ROWS(rows) "{\"data\":[" rows "],\"headings\":[\"name\",\"external_ids\"]}"
+#define OVS_ROW(ids) "[\"pcvbr0\",[\"map\",[" ids "]]]"
+    const struct {
+        const gchar *json;
+        PcvOvsDeleteVerdict verdict;
+        const gchar *condition;
+    } cases[] = {
+        { OVS_ROWS(""), PCV_OVS_DELETE_ABSENT, NULL },
+        { OVS_ROWS(OVS_ROW("")), PCV_OVS_DELETE_REFUSED, NULL },
+        { OVS_ROWS(OVS_ROW("[\"ovn-nb-cfg\",\"3\"],[\"ct-zone-x\",\"1\"]")), PCV_OVS_DELETE_REFUSED, NULL },
+        { OVS_ROWS(OVS_ROW("[\"purecvisor-owner\",\"local-vpc\"]")), PCV_OVS_DELETE_REFUSED, NULL },
+        { OVS_ROWS(OVS_ROW("[\"purecvisor-owner\",\"dpdk-vhost\"]")), PCV_OVS_DELETE_REFUSED, NULL },
+        { OVS_ROWS(OVS_ROW("[\"purecvisor-owner\",\"dpdk-bridge\"]")), PCV_OVS_DELETE_OWNED,
+          "external_ids:purecvisor-owner=dpdk-bridge" },
+        { OVS_ROWS(OVS_ROW("[\"pcv_overlay_name\",\"pcvbr0\"],[\"pcv_overlay_owner\",\"4f1c-9a\"]")),
+          PCV_OVS_DELETE_OVERLAY, NULL },
+        { OVS_ROWS(OVS_ROW("[\"pcv_overlay_owner\",\"4f1c-9a\"],[\"purecvisor-owner\",\"dpdk-bridge\"]")),
+          PCV_OVS_DELETE_OVERLAY, NULL },
+        { OVS_ROWS(OVS_ROW("[\"pcv_overlay_owner\",\"\"]")), PCV_OVS_DELETE_REFUSED, NULL },
+        { OVS_ROWS(OVS_ROW("[\"pcv_overlay_name\",\"pcvbr0\"]")), PCV_OVS_DELETE_REFUSED, NULL },
+        { "", PCV_OVS_DELETE_UNREADABLE, NULL },
+        { "{\"data\":[", PCV_OVS_DELETE_UNREADABLE, NULL },
+        { "[]", PCV_OVS_DELETE_UNREADABLE, NULL },
+        { "{\"data\":{},\"headings\":[\"name\",\"external_ids\"]}", PCV_OVS_DELETE_UNREADABLE, NULL },
+        { "{\"data\":[],\"headings\":[\"name\",\"ports\"]}", PCV_OVS_DELETE_UNREADABLE, NULL },
+        { OVS_ROWS(OVS_ROW("") "," OVS_ROW("")), PCV_OVS_DELETE_UNREADABLE, NULL },
+        { OVS_ROWS("[\"other0\",[\"map\",[[\"purecvisor-owner\",\"dpdk-bridge\"]]]]"), PCV_OVS_DELETE_UNREADABLE, NULL },
+        { OVS_ROWS(OVS_ROW("[\"purecvisor-owner\",7]")), PCV_OVS_DELETE_UNREADABLE, NULL },
+    };
+    for (gsize i = 0; i < G_N_ELEMENTS(cases); i++) {
+        gchar *condition = NULL;
+        g_test_message("ovs delete judge case %" G_GSIZE_FORMAT, i);
+        g_assert_cmpint(pcv_network_ovs_delete_judge(cases[i].json, "pcvbr0", &condition), ==, cases[i].verdict);
+        g_assert_cmpstr(condition, ==, cases[i].condition);
+        g_free(condition);
+    }
+    gchar *condition = NULL;
+    g_assert_cmpint(pcv_network_ovs_delete_judge(NULL, "pcvbr0", &condition), ==, PCV_OVS_DELETE_UNREADABLE);
+    g_assert_null(condition);
+
+    g_assert_cmpint(pcv_network_ovs_delete_judge(
+        "{\"data\":[[\"br-int\",[\"map\",[[\"ovn-nb-cfg\",\"199\"],[\"ovn-nb-cfg-ts\",\"1796660414641\"],"
+        "[\"ovn-startup-ts\",\"1796666273346\"]]]]],\"headings\":[\"name\",\"external_ids\"]}",
+        "br-int", &condition), ==, PCV_OVS_DELETE_REFUSED);
+    g_assert_null(condition);
+#undef OVS_ROW
+#undef OVS_ROWS
+}
+
 static void test_bridge_delete_failure_is_not_success_with_null_error(void)
 {
     pcv_spawn_launcher_shutdown();
@@ -2410,6 +2462,7 @@ void test_network_register(void) {
     g_test_add_func("/network/physical/nm_delete/delete_spawns_no_nm", test_nm_delete_spawns_no_nm);
     g_test_add_func("/network/physical/nm_lifecycle_never_writes", test_nm_lifecycle_never_writes);
     g_test_add_func("/network/delete/requires_product_record", test_generic_delete_requires_product_record);
+    g_test_add_func("/network/ovs/delete_judge", test_ovs_delete_judge);
     g_test_add_func("/network/qos/target_requires_product_record", test_qos_target_requires_product_record);
     g_test_add_func("/network/delete/failure_is_not_success_with_null_error", test_bridge_delete_failure_is_not_success_with_null_error);
     g_test_add_func("/network/host_baseline/ip_parser",

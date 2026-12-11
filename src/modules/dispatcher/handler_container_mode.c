@@ -147,6 +147,33 @@ pcv_container_info_json(const PcvLxcInfo *info)
     return obj;
 }
 
+void
+pcv_container_rows_filter_visible(JsonArray *rows, PcvVmReadScope *scope, gchar *(*owner_fn)(const gchar *name))
+{
+    if (!rows || !scope || pcv_vm_read_scope_all(scope))
+        return;
+    for (guint i = json_array_get_length(rows); i > 0; i--) {
+        JsonObject *row = json_array_get_object_element(rows, i - 1);
+        const gchar *name = (row && json_object_has_member(row, "name")) ? json_object_get_string_member(row, "name") : NULL;
+        gchar *owner = (name && *name && owner_fn) ? owner_fn(name) : NULL;
+        gboolean visible = owner && *owner && pcv_vm_read_visible(scope, owner);
+        g_free(owner);
+        if (!visible)
+            json_array_remove_element(rows, i - 1);
+    }
+}
+
+JsonObject *
+pcv_container_volume_row_json(const gchar *host_path, const gchar *container_path, gboolean readonly, gboolean keep_host)
+{
+    JsonObject *obj = json_object_new();
+    if (keep_host)
+        json_object_set_string_member(obj, "host_path", host_path);
+    json_object_set_string_member(obj, "container_path", container_path);
+    json_object_set_boolean_member(obj, "readonly", readonly);
+    return obj;
+}
+
                                                                       
                                                                          
                                                           

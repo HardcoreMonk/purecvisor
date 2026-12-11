@@ -1939,7 +1939,8 @@ gboolean pcv_backup_replicate(const gchar *vm_name,
         "zfs", "send", "-i", base, latest,
         NULL
     };
-    const gchar *recv_cmd[] = { "sudo", "zfs", "recv", "-F", dataset, NULL };
+
+    const gchar *recv_cmd[] = { "sudo", "zfs", "recv", dataset, NULL };
     g_auto(GStrv) consumer_argv = pcv_repl_ssh_argv(user, target_node, recv_cmd);
     const gchar * const *producer_argv = incremental
                                          ? producer_incremental_argv
@@ -1963,12 +1964,13 @@ gboolean pcv_backup_replicate(const gchar *vm_name,
         pcv_repl_set_ssh_error(error, target_node, stderr_buf);                              
         g_clear_error(&local_err);
     } else if (!ok) {
-        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED,
-                    "%s replication failed for %s → %s: %s",
-                    incremental ? "Incremental" : "Full",
-                    vm_name, target_node,
-                    local_err ? local_err->message
-                              : (stderr_buf ? stderr_buf : "unknown"));
+
+        g_autofree gchar *why = pcv_repl_stderr_summary(stderr_buf);
+        const gchar *lm = local_err ? local_err->message : nullptr;
+        g_set_error(error, G_IO_ERROR, G_IO_ERROR_FAILED, "%s replication failed for %s → %s: %s%s%s",
+                    incremental ? "Incremental" : "Full", vm_name, target_node,
+                    lm ? lm : (why ? "" : "unknown"), (lm && why) ? " — remote: " : "", why ? why : "");
+        if (why) PCV_LOG_WARN(BACKUP_LOG_DOM, "Replication receive refused for %s → %s: %s", vm_name, target_node, why);
         if (local_err) g_error_free(local_err);
     } else {
         PCV_LOG_INFO(BACKUP_LOG_DOM,

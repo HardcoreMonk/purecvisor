@@ -166,6 +166,13 @@ pcv_rpc_params_is_object_array(JsonObject *params, const gchar *key)
     return TRUE;
 }
 
+JsonObject *
+pcv_rpc_request_params(JsonObject *request)
+{
+    JsonNode *node = request ? json_object_get_member(request, "params") : NULL;
+    return node && JSON_NODE_HOLDS_OBJECT(node) ? json_node_get_object(node) : NULL;
+}
+
                                                                       
                                                             
 gboolean

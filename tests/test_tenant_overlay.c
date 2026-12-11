@@ -1,11 +1,11 @@
-
-
-
                                                                                   
                                                                                                   
                                                                         
+                                                                                
+                                                                                        
                                                                     
                                                                         
+                                                                         
                               
   
                                                                                
@@ -29,11 +29,12 @@
 
 #include "modules/network/tenant_overlay.h"
 #include "modules/network/network_dhcp.h"
+#include "modules/virt/vm_overlay_boot.h"
 #include "modules/security/security_store.h"
 #include "modules/dispatcher/handler_tenant_overlay.h"
 #include "utils/pcv_spawn.h"
 #include "utils/pcv_validate.h"
-#include "test_host_isolation.h"
+#include "test_host_isolation.h"                             
 
                                              
                                                                          
@@ -306,11 +307,11 @@ static void
 test_overlay_dhcp(void)
 {
     if (geteuid() != 0) { g_test_skip("root(+netns) 필요"); return; }
-
-
-
-
-
+                                                    
+                                                                           
+                                                                                 
+                                                                      
+                                                             
     if (!pcv_test_live_opt_in("PCV_OVERLAY_DHCP_LIVE")) {
         g_test_skip("PCV_OVERLAY_DHCP_LIVE=1 opt-in 필요 — 운영 /var/run/purecvisor/network에 "
                     "dnsmasq conf/pid를 쓰므로 전용 장비에서만 실행한다");
@@ -2244,9 +2245,219 @@ test_overlay_sweep_orphan_endpoints(void)
     g_free(wal); g_free(shm); g_free(dbpath);
 }
 
+                                                                               
+                                             
+                                                     
+                                                     
+                                                                    
+                                                                                  
+static void
+_write_fake_ip(const gchar *dir, const gchar *body)
+{
+    g_autofree gchar *path = g_build_filename(dir, "ip", NULL);
+    g_autofree gchar *script = g_strdup_printf("#!/bin/sh\n%s\n", body);
+    g_assert_true(g_file_set_contents(path, script, -1, NULL));
+    g_assert_cmpint(g_chmod(path, 0755), ==, 0);
+}
 
+static void
+test_overlay_wired_member_vms(void)
+{
+    GError *err = NULL;
+    gchar *dbpath = g_strdup_printf("%s/pcv-overlay-wired-%u.db", g_get_tmp_dir(), g_random_int());
+    g_assert_true(pcv_security_store_open(dbpath));
+    pcv_tenant_overlay_reset_for_test();
+    g_assert_true(pcv_security_store_put_tenant("wrA", 90, &err));
+    g_assert_no_error(err);
+                                                                              
+    const struct { const char *vm; const char *ip; guint slot; const char *pk; } mem[] = {
+        { "vmW", "10.100.90.10", 0x61, "PUBKEYWRW====================================" },
+        { "vmN", "10.100.90.11", 0x62, "PUBKEYWRN====================================" },
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(mem); i++) {
+        g_assert_true(pcv_security_store_put_wg_key("wrA", mem[i].vm, mem[i].pk, "ENC2:dummyWr", mem[i].ip, &err));
+        g_assert_no_error(err);
+        g_assert_true(pcv_security_store_set_wg_key_slot("wrA", mem[i].vm, mem[i].slot, &err));
+        g_assert_no_error(err);
+    }
+    g_assert_true(pcv_tenant_overlay_rehydrate(&err));
+    g_assert_no_error(err);
 
+    g_autofree gchar *dir = g_dir_make_tmp("pcv-fakeip-XXXXXX", NULL);
+    const gchar *old_path = g_getenv("PATH");
+    g_autofree gchar *old_copy = g_strdup(old_path ? old_path : "/usr/bin:/bin");
+    g_autofree gchar *new_path = g_strdup_printf("%s:%s", dir, old_copy);
+    g_assert_true(g_setenv("PATH", new_path, TRUE));
 
+                                       
+    _write_fake_ip(dir, "[ \"$1 $2\" = \"netns list\" ] && { echo ovl00061 \"(id: 1)\"; echo other; exit 0; }\nexit 1");
+    GHashTable *wired = pcv_vm_overlay_wired_member_vms(&err);
+    g_assert_no_error(err);
+    g_assert_nonnull(wired);
+    g_assert_true(g_hash_table_contains(wired, "vmW"));
+    g_assert_false(g_hash_table_contains(wired, "vmN"));                 
+    g_assert_false(g_hash_table_contains(wired, "vmNotMember"));                      
+    g_hash_table_unref(wired);
+
+                                               
+    _write_fake_ip(dir, "echo boom >&2\nexit 1");
+    GHashTable *failed = pcv_vm_overlay_wired_member_vms(&err);
+    g_assert_null(failed);
+    g_assert_nonnull(err);
+    g_clear_error(&err);
+
+    g_assert_true(g_setenv("PATH", old_copy, TRUE));
+    g_autofree gchar *fake = g_build_filename(dir, "ip", NULL);
+    g_unlink(fake);
+    g_rmdir(dir);
+    pcv_tenant_overlay_reset_for_test();
+    pcv_security_store_close();
+    g_unlink(dbpath);
+    gchar *wal = g_strdup_printf("%s-wal", dbpath);
+    gchar *shm = g_strdup_printf("%s-shm", dbpath);
+    g_unlink(wal); g_unlink(shm);
+    g_free(wal); g_free(shm); g_free(dbpath);
+}
+
+static void
+test_overlay_boot_verdict_table(void)
+{
+                              
+    g_assert_cmpint(pcv_vm_overlay_boot_verdict(PCV_OVERLAY_META_NONE, FALSE, TRUE), ==, PCV_OVERLAY_BOOT_KEEP);
+                              
+    g_assert_cmpint(pcv_vm_overlay_boot_verdict(PCV_OVERLAY_META_UNREADABLE, FALSE, TRUE), ==, PCV_OVERLAY_BOOT_WARN_UNREADABLE);
+                                
+    g_assert_cmpint(pcv_vm_overlay_boot_verdict(PCV_OVERLAY_META_OVERLAY, TRUE, TRUE), ==, PCV_OVERLAY_BOOT_KEEP);
+    g_assert_cmpint(pcv_vm_overlay_boot_verdict(PCV_OVERLAY_META_OVERLAY, TRUE, FALSE), ==, PCV_OVERLAY_BOOT_KEEP);
+                                                  
+    g_assert_cmpint(pcv_vm_overlay_boot_verdict(PCV_OVERLAY_META_OVERLAY, FALSE, TRUE), ==, PCV_OVERLAY_BOOT_STOP);
+                                                      
+    g_assert_cmpint(pcv_vm_overlay_boot_verdict(PCV_OVERLAY_META_OVERLAY, FALSE, FALSE), ==, PCV_OVERLAY_BOOT_KEEP);
+}
+
+                                                                                    
+static virDomainPtr
+_guard_domain(virConnectPtr conn, const gchar *name, const gchar *meta_xml, const gchar *tap)
+{
+    g_autofree gchar *xml = g_strdup_printf(
+        "<domain type='test'><name>%s</name><memory unit='KiB'>65536</memory><vcpu>1</vcpu>"
+        "<os><type>hvm</type></os><metadata>%s</metadata>"
+        "<devices><interface type='ethernet'><target dev='%s'/><mac address='52:54:00:aa:bb:01'/></interface></devices></domain>",
+        name, meta_xml, tap);
+    virDomainPtr dom = virDomainCreateXML(conn, xml, 0);
+    g_assert_nonnull(dom);
+    return dom;
+}
+
+static void
+test_overlay_boot_guard_cases(void)
+{
+    virConnectPtr conn = virConnectOpen("test:///default");
+    if (!conn) { g_test_skip("libvirt test 드라이버 없음"); return; }
+    const gchar *meta_ovl = "<pcv:overlay xmlns:pcv='urn:purecvisor:overlay:1' network_mode='tenant-overlay' tenant='gt'/>";
+    const gchar *meta_bridge = "<pcv:overlay xmlns:pcv='urn:purecvisor:overlay:1' network_mode='bridge' tenant='gt'/>";
+    const gchar *meta_bad = "<pcv:overlay xmlns:pcv='urn:purecvisor:overlay:1' foo='bar'/>";
+    GHashTable *wired = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_hash_table_add(wired, g_strdup("gB"));
+
+                                                                              
+    virDomainPtr a = _guard_domain(conn, "gA", "", "lo");
+    virDomainPtr a2 = _guard_domain(conn, "gA2", meta_bridge, "lo");
+    g_assert_false(pcv_vm_overlay_boot_guard(a, "gA", wired));
+    g_assert_false(pcv_vm_overlay_boot_guard(a2, "gA2", wired));
+    g_assert_cmpint(virDomainIsActive(a), ==, 1);
+    g_assert_cmpint(virDomainIsActive(a2), ==, 1);
+                                 
+    virDomainPtr b = _guard_domain(conn, "gB", meta_ovl, "lo");
+    g_assert_false(pcv_vm_overlay_boot_guard(b, "gB", wired));
+    g_assert_cmpint(virDomainIsActive(b), ==, 1);
+                                                          
+    virDomainPtr d = _guard_domain(conn, "gD", meta_ovl, "pcvnotap9");
+    g_assert_false(pcv_vm_overlay_boot_guard(d, "gD", wired));
+    g_assert_cmpint(virDomainIsActive(d), ==, 1);
+                                                
+    virDomainPtr e = _guard_domain(conn, "gE", meta_bad, "lo");
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*읽을 수 없다*");
+    g_assert_false(pcv_vm_overlay_boot_guard(e, "gE", wired));
+    g_test_assert_expected_messages();
+    g_assert_cmpint(virDomainIsActive(e), ==, 1);
+                                                  
+    virDomainPtr c = _guard_domain(conn, "gC", meta_ovl, "lo");
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*정지한다*");
+    g_assert_true(pcv_vm_overlay_boot_guard(c, "gC", wired));
+    g_test_assert_expected_messages();
+    g_assert_cmpint(virDomainIsActive(c), !=, 1);                                          
+
+    virDomainPtr all[] = { a, a2, b, d, e, c };
+    for (guint i = 0; i < G_N_ELEMENTS(all); i++) {
+        (void)virDomainDestroy(all[i]);
+        virDomainFree(all[i]);
+    }
+    g_hash_table_unref(wired);
+    virConnectClose(conn);
+}
+
+                                                                                  
+                                      
+static void
+test_overlay_reap_unwired_running(void)
+{
+    GError *err = NULL;
+    gchar *dbpath = g_strdup_printf("%s/pcv-overlay-reap-%u.db", g_get_tmp_dir(), g_random_int());
+    g_assert_true(pcv_security_store_open(dbpath));
+    pcv_tenant_overlay_reset_for_test();
+    g_assert_true(pcv_security_store_put_tenant("rpA", 91, &err));
+    g_assert_no_error(err);
+    const struct { const char *vm; const char *ip; guint slot; const char *pk; } mem[] = {
+        { "vmW", "10.100.91.10", 0x71, "PUBKEYRPW====================================" },
+        { "vmN", "10.100.91.11", 0x72, "PUBKEYRPN====================================" },
+        { "vmS", "10.100.91.12", 0x73, "PUBKEYRPS====================================" },
+    };
+    for (guint i = 0; i < G_N_ELEMENTS(mem); i++) {
+        g_assert_true(pcv_security_store_put_wg_key("rpA", mem[i].vm, mem[i].pk, "ENC2:dummyRp", mem[i].ip, &err));
+        g_assert_no_error(err);
+        g_assert_true(pcv_security_store_set_wg_key_slot("rpA", mem[i].vm, mem[i].slot, &err));
+        g_assert_no_error(err);
+    }
+    g_assert_true(pcv_tenant_overlay_rehydrate(&err));
+    g_assert_no_error(err);
+
+    GHashTable *running = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    GHashTable *wired = g_hash_table_new_full(g_str_hash, g_str_equal, g_free, NULL);
+    g_hash_table_add(running, g_strdup("vmW"));                          
+    g_hash_table_add(running, g_strdup("vmN"));                          
+    g_hash_table_add(running, g_strdup("vmOther"));                
+    g_hash_table_add(wired, g_strdup("vmW"));                                         
+    g_test_expect_message(NULL, G_LOG_LEVEL_WARNING, "*vmN*");
+    g_assert_cmpuint(pcv_vm_overlay_reap_unwired_running(running, wired), ==, 1);
+    g_test_assert_expected_messages();
+
+    GPtrArray *left = pcv_tenant_overlay_list_member_vms();
+    gboolean w = FALSE, n = FALSE, sv = FALSE;
+    for (guint i = 0; i < left->len; i++) {
+        const gchar *v = g_ptr_array_index(left, i);
+        w = w || g_strcmp0(v, "vmW") == 0;
+        n = n || g_strcmp0(v, "vmN") == 0;
+        sv = sv || g_strcmp0(v, "vmS") == 0;
+    }
+    g_assert_true(w);
+    g_assert_false(n);
+    g_assert_true(sv);
+    g_ptr_array_unref(left);
+    g_hash_table_unref(running);
+    g_hash_table_unref(wired);
+    pcv_tenant_overlay_reset_for_test();
+    pcv_security_store_close();
+    g_unlink(dbpath);
+    gchar *wal = g_strdup_printf("%s-wal", dbpath);
+    gchar *shm = g_strdup_printf("%s-shm", dbpath);
+    g_unlink(wal); g_unlink(shm);
+    g_free(wal); g_free(shm); g_free(dbpath);
+}
+
+                                                              
+                                                        
+                                             
 static void
 test_overlay_mesh_reconcile(void)
 {
@@ -2270,7 +2481,7 @@ test_overlay_mesh_reconcile(void)
     g_assert_true(pcv_tenant_overlay_get_member_ep("recA", "vmA", &epa));
     g_assert_true(pcv_tenant_overlay_get_member_ep("recA", "vmB", &epb));
 
-
+                                              
     pcv_tenant_overlay_reset_for_test();
     g_assert_true(pcv_tenant_overlay_rehydrate(&err));
     g_assert_no_error(err);
@@ -2303,7 +2514,7 @@ test_overlay_mesh_reconcile(void)
     g_assert_true(*restored != '\0');
     g_free(restored);
 
-
+                                    
     g_assert_true(pcv_tenant_overlay_wg_endpoint_down(epb, &err));
     g_assert_no_error(err);
     g_assert_false(pcv_tenant_overlay_reconcile_mesh(&err));
@@ -2424,6 +2635,10 @@ test_tenant_overlay_register(void)
                     test_overlay_ep_name_pattern);
     g_test_add_func("/tenant_overlay/sweep_orphan_endpoints",
                     test_overlay_sweep_orphan_endpoints);
+    g_test_add_func("/tenant_overlay/wired_member_vms", test_overlay_wired_member_vms);
+    g_test_add_func("/tenant_overlay/boot_verdict_table", test_overlay_boot_verdict_table);
+    g_test_add_func("/tenant_overlay/boot_guard_cases", test_overlay_boot_guard_cases);
+    g_test_add_func("/tenant_overlay/reap_unwired_running", test_overlay_reap_unwired_running);
     g_test_add_func("/tenant_overlay/mesh_reconcile",
                     test_overlay_mesh_reconcile);
 }

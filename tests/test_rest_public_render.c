@@ -24,6 +24,7 @@
 #include "modules/virt/pcv_virt_open.h"
 #include "modules/auth/pcv_rbac.h"
 #include "modules/resource/vm_read_scope.h"
+#include "modules/resource/vm_read_filter.h"
 
 void pcv_test_prom_render_set(const gchar *text);                           
 
@@ -291,7 +292,7 @@ test_metrics_label_escape(void)
         rec->tot.cpu_time_ns = 1000000000ULL * (i + 1);
         g_ptr_array_add(s->records, rec);
     }
-
+                                                                          
     ((PcvVmDiagRecord *)g_ptr_array_index(s->records, 1))->domain_id = 1;
     GPtrArray *cg = g_ptr_array_new_with_free_func(pcv_cgroup_vm_stat_free);
     PcvCgroupVmStat *cs = g_new0(PcvCgroupVmStat, 1);
@@ -817,14 +818,24 @@ test_metrics_scope_direct_series(void)
 #define REG_LINES \
     "# HELP vm_metric x\n# TYPE vm_metric gauge\nhost_metric 1\nvm_metric{vm=\"vm-a\"} 1\nvm_metric{vm=\"vm-b\"} 2\n" \
     "vm_id_metric{vm_id=\"aaaaaaaa-0000-0000-0000-0000000000a1\"} 3\nvm_name_metric{vm_name=\"vm-a\",kind=\"vm\"} 4\n" \
-    "psi_metric{vm_name=\"ct1\",kind=\"container\"} 5\nesc_metric{vm=\"vm\\\"q\"} 6\nbroken_metric{vm=\"vm-a} 7\n"
+    "psi_metric{vm_name=\"ct1\",kind=\"container\"} 5\npsi_metric{vm_name=\"ct2\",kind=\"container\"} 8\npsi_metric{vm_name=\"ct3\",kind=\"container\"} 9\nesc_metric{vm=\"vm\\\"q\"} 6\nbroken_metric{vm=\"vm-a} 7\n"
 
-                                                                                           
+                                                                                                                      
+static gchar *
+_rr_ctr_owner(const gchar *name)
+{
+    if (g_strcmp0(name, "ct1") == 0) return g_strdup("alice");
+    if (g_strcmp0(name, "ct2") == 0) return g_strdup("carol");
+    return NULL;
+}
+
+                                                                                                      
                   
 static void
 test_metrics_scope_registry_lines(void)
 {
     pcv_vm_read_set_owner_tenant_fn_for_test(_rr_owner_tenant);
+    pcv_vm_read_set_container_owner_fn_for_test(_rr_ctr_owner);
     _rr_publish_map();
     pcv_test_prom_render_set(REG_LINES);
     PcvVmReadScope *s = _rr_viewer();
@@ -838,6 +849,8 @@ test_metrics_scope_registry_lines(void)
     for (guint i = 0; i < G_N_ELEMENTS(keep); i++)
         if (!strstr(r.body, keep[i])) g_error("kept line missing: %s", keep[i]);
     g_assert_null(strstr(r.body, "vm=\"vm-b\""));
+    g_assert_null(strstr(r.body, "vm_name=\"ct2\""));                      
+    g_assert_null(strstr(r.body, "vm_name=\"ct3\""));                      
     g_assert_null(strstr(r.body, "esc_metric"));
     g_assert_null(strstr(r.body, "broken_metric"));
     pcv_rest_rendered_clear(&r);
@@ -846,14 +859,17 @@ test_metrics_scope_registry_lines(void)
     pcv_test_prom_render_set(NULL);
     pcv_vm_diag_store_publish(NULL);
     pcv_vm_read_set_owner_tenant_fn_for_test(NULL);
+    pcv_vm_read_set_container_owner_fn_for_test(NULL);
 }
 
-                                            
+                                                                     
 static void
 test_metrics_map_absent_drops_vm(void)
 {
     pcv_vm_diag_store_publish(NULL);
     pcv_test_prom_render_set(REG_LINES);
+    pcv_vm_read_set_owner_tenant_fn_for_test(_rr_owner_tenant);
+    pcv_vm_read_set_container_owner_fn_for_test(_rr_ctr_owner);
     PcvVmReadScope *s = _rr_viewer();
     PcvRestRendered r = { 0 };
     pcv_rest_render_metrics(FLEET3, s, NULL, &r);
@@ -862,9 +878,12 @@ test_metrics_map_absent_drops_vm(void)
     g_assert_null(strstr(r.body, "vm_name_metric"));
     g_assert_nonnull(strstr(r.body, "\nhost_metric 1\n"));
     g_assert_nonnull(strstr(r.body, "psi_metric{vm_name=\"ct1\",kind=\"container\"} 5\n"));
+    g_assert_null(strstr(r.body, "vm_name=\"ct2\""));
     pcv_rest_rendered_clear(&r);
     pcv_vm_read_scope_free(s);
     pcv_test_prom_render_set(NULL);
+    pcv_vm_read_set_owner_tenant_fn_for_test(NULL);
+    pcv_vm_read_set_container_owner_fn_for_test(NULL);
 }
 
                                                         

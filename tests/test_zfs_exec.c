@@ -528,6 +528,25 @@ test_settling_other_error_no_retry(void)
     _env_end(&e);
 }
 
+static void
+test_settling_busy_persists_keeps_error(void)
+{
+    ZfsEnv e = {0};
+    _env_begin(&e, "echo \"cannot destroy 'x': dataset is busy\" >&2\nexit 1\n");
+    g_autofree gchar *udev = g_build_filename(e.bin, "udevadm", NULL);
+    g_assert_true(g_file_set_contents(udev, "#!/bin/sh\nexit 0\n", -1, NULL));
+    g_assert_cmpint(g_chmod(udev, 0755), ==, 0);
+    GError *error = NULL;
+    g_assert_false(pcv_zfs_destroy_settling("-r", "settle4/vms/a", &error));
+    g_assert_nonnull(error);
+    g_assert_nonnull(strstr(error->message, "dataset is busy"));
+    g_clear_error(&error);
+    g_auto(GStrv) calls = _env_calls(&e);
+    g_assert_cmpuint(g_strv_length(calls), ==, 5);
+    g_assert_nonnull(strstr(calls[0], "-r"));
+    _env_end(&e);
+}
+
                                               
 static gboolean
 _wait_response(gint want, gint seconds)
@@ -1087,6 +1106,7 @@ test_zfs_exec_register(void)
     g_test_add_func("/zfs_exec/other_verbs_wait_for_pool_lock", test_other_verbs_wait_for_pool_lock);
     g_test_add_func("/zfs_exec/snapshot_via_runner_is_locked", test_snapshot_via_runner_is_locked);
     g_test_add_func("/zfs_exec/rename_undo_runs_even_when_pool_busy", test_rename_undo_runs_even_when_pool_busy);
+    g_test_add_func("/zfs_exec/settling_busy_persists_keeps_error", test_settling_busy_persists_keeps_error);
     g_test_add_func("/zfs_exec/pool_destroy_rejects_bad_names", test_pool_destroy_rejects_bad_names);
     g_test_add_func("/zfs_exec/zvol_ref_matches_device_node", test_zvol_ref_matches_device_node);
     g_test_add_func("/zfs_exec/zvol_delete_refused_while_referenced", test_zvol_delete_refused_while_defined_vm_references_it);

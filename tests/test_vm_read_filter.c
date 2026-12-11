@@ -122,27 +122,45 @@ static const gchar *PROC_ROWS =
     "{\"pid\":5,\"type\":\"system\",\"comm\":\"libvirtd\",\"cgroup\":\"/system.slice/libvirtd.service\"},"
     "{\"pid\":6,\"type\":\"container\",\"comm\":\"init\",\"cgroup\":\"/lxc.payload.web/init.scope\"},"
     "{\"pid\":7,\"type\":\"vm\",\"comm\":\"qemu-system-x86\",\"cgroup\":\"" QSCOPE(99, "gone") "\"},"
-    "{\"pid\":8,\"type\":\"vm\",\"comm\":\"init\",\"cgroup\":\"/machine.slice/machine-lxc\\\\x2d12\\\\x2dct.scope\"}]";
+    "{\"pid\":8,\"type\":\"vm\",\"comm\":\"init\",\"cgroup\":\"/machine.slice/machine-lxc\\\\x2d12\\\\x2dct.scope\"},"
+                                                                                                   
+    "{\"pid\":9,\"type\":\"system\",\"comm\":\"lxc-monitord\",\"cgroup\":\"/system.slice/system-purecvisor\\\\x2dlxc.slice/purecvisor-lxc@other.service\"},"
+    "{\"pid\":10,\"type\":\"system\",\"comm\":\"lxc-monitord\",\"cgroup\":\"/system.slice/system-purecvisor\\\\x2dlxc.slice/purecvisor-lxc@web.service\"},"
+    "{\"pid\":11,\"type\":\"container\",\"comm\":\"init\",\"cgroup\":\"/lxc/ghost/init.scope\"},"
+                                                                                                         
+    "{\"pid\":12,\"type\":\"system\",\"comm\":\"lxc-start\",\"cgroup\":\"/lxc.monitor.other\"},"
+    "{\"pid\":13,\"type\":\"system\",\"comm\":\"lxc-start\",\"cgroup\":\"/lxc.monitor.web\"},"
+    "{\"pid\":14,\"type\":\"container\",\"comm\":\"init\",\"cgroup\":\"/lxc.payload.other/init.scope\"}]";
+
+                                                                       
+static gchar *
+_fake_ctr_owner(const gchar *name)
+{
+    if (g_strcmp0(name, "web") == 0) return g_strdup("alice");
+    if (g_strcmp0(name, "other") == 0) return g_strdup("carol");
+    return NULL;
+}
 
                                                                                                       
-                                                                                                
+                                                                                                                              
 static void
 test_processes_domain_map(void)
 {
     PcvVmOwnerMap *m = _map_ok();
+    pcv_vm_read_set_container_owner_fn_for_test(_fake_ctr_owner);
     PcvResCaller c = { .role = PCV_ROLE_VIEWER, .subject = (gchar *)"zed", .tenant = (gchar *)"ta" };
     PcvVmReadScope *s = pcv_vm_read_scope_new(&c);
 
     JsonNode *n = _parse(PROC_ROWS);
     pcv_vm_read_filter_processes(s, m, json_node_get_array(n), 0);
     g_autofree gchar *kept = _ints(json_node_get_array(n), "pid");
-    g_assert_cmpstr(kept, ==, "1,4,5,6");
+    g_assert_cmpstr(kept, ==, "1,4,5,6,10,13");                                                                                           
     json_node_unref(n);
 
     n = _parse(PROC_ROWS);                                                               
     pcv_vm_read_filter_processes(s, NULL, json_node_get_array(n), 0);
     g_autofree gchar *nomap = _ints(json_node_get_array(n), "pid");
-    g_assert_cmpstr(nomap, ==, "4,5,6");
+    g_assert_cmpstr(nomap, ==, "4,5,6,10,13");
     json_node_unref(n);
     pcv_vm_read_scope_free(s);
 
@@ -150,10 +168,33 @@ test_processes_domain_map(void)
     s = pcv_vm_read_scope_new(&c);
     n = _parse(PROC_ROWS);                                                    
     pcv_vm_read_filter_processes(s, NULL, json_node_get_array(n), 0);
-    g_assert_cmpuint(json_array_get_length(json_node_get_array(n)), ==, 8);
+    g_assert_cmpuint(json_array_get_length(json_node_get_array(n)), ==, 14);
     json_node_unref(n);
     pcv_vm_read_scope_free(s);
+    pcv_vm_read_set_container_owner_fn_for_test(NULL);
     _map_done(m);
+}
+
+                                                                                      
+static gchar *
+_any_owner(const gchar *name)
+{
+    (void)name;
+    return g_strdup("alice");
+}
+
+static void
+test_container_name_rule(void)
+{
+    PcvResCaller c = { .role = PCV_ROLE_VIEWER, .subject = (gchar *)"alice", .tenant = (gchar *)"ta" };
+    PcvVmReadScope *s = pcv_vm_read_scope_new(&c);
+    pcv_vm_read_set_container_owner_fn_for_test(_any_owner);
+    g_assert_true(pcv_vm_read_container_name_visible(s, "web"));
+    g_assert_false(pcv_vm_read_container_name_visible(s, "../web"));
+    g_assert_false(pcv_vm_read_container_name_visible(s, "a b"));
+    g_assert_false(pcv_vm_read_container_name_visible(s, ""));
+    pcv_vm_read_set_container_owner_fn_for_test(NULL);
+    pcv_vm_read_scope_free(s);
 }
 
                                                                                  
@@ -668,6 +709,7 @@ test_vm_read_filter_register(void)
 {
     g_test_add_func("/vm_read_filter/xml_visible", test_xml_visible);
     g_test_add_func("/vm_read_filter/processes_domain_map", test_processes_domain_map);
+    g_test_add_func("/vm_read_filter/container_name_rule", test_container_name_rule);
     g_test_add_func("/vm_read_filter/processes_cut_after_filter", test_processes_cut_after_filter);
     g_test_add_func("/vm_read_filter/numa_owner_visible", test_numa_owner_visible);
     g_test_add_func("/vm_read_filter/by_member_star_kept", test_by_member_star_kept);

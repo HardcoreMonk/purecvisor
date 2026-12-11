@@ -583,5 +583,25 @@
     "evidence": [
       "tests/test_network.c"
     ]
+  },
+  "pcv_ovn_single_set_shell_fn_for_test": {
+    "reason": "OVS 전역 키 준비의 셸 호출을 가짜 동작으로 바꿔 키마다 쓰기·거부 판정을 검증하는 테스트 전용 주입점이다(NULL이면 실제 셸).",
+    "evidence": [
+      "tests/test_ovn.c"
+    ]
+  },
+  "pcv_vm_read_set_container_owner_fn_for_test": {
+    "reason": "컨테이너 읽기 범위의 소유자 조회를 가짜 동작으로 바꿔 감시 프로세스 행 거르기를 검증하는 테스트 전용 주입점이다(NULL이면 실제 조회).",
+    "evidence": [
+      "tests/test_rest_public_render.c",
+      "tests/test_vm_read_filter.c"
+    ]
+  },
+  "pcv_ws_broadcast_job_complete": {
+    "reason": "컨테이너 작업 완료 방송이 행위자 범위 방송으로 옮겨져 생산 호출처가 없다. 전원 방송이 필요한 새 호출처를 위해 남기고 시험이 이름을 참조한다.",
+    "evidence": [
+      "tests/fixtures/job_persistence_contract.c",
+      "tests/fixtures/vnc_flow_control.c"
+    ]
   }
 }

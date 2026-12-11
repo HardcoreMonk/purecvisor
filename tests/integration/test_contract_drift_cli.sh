@@ -1,5 +1,6 @@
 #!/usr/bin/env bash
 
+
 set -uo pipefail
 
 GREEN='\033[0;32m'; RED='\033[0;31m'; YELLOW='\033[1;33m'; CYAN='\033[0;36m'; NC='\033[0m'
@@ -132,14 +133,20 @@ else
     fail "A4b: 거절된 요청 뒤 설정이 달라짐"
 fi
 
-for odd in '{"providers":[{"name":1,"api_key":"x"}]}' '{"providers":[{"name":"Gemini","api_key":[],"model":{}}]}'; do
-    r="$(uds agent.config.set "$odd")"
-    if [ -z "$(ecode "$r")" ] && [ "$(uds agent.config.get '{}' | jq -cS '.result.providers' 2>/dev/null)" = "$before" ]; then
-        pass "A4c: $odd → 변경 없음"
-    else
-        fail "A4c: $odd → 코드 '$(ecode "$r")', 설정이 달라졌거나 거절됨"
-    fi
-done
+
+r="$(uds agent.config.set '{"providers":[{"name":1,"api_key":"x"}]}')"
+if [ "$(ecode "$r")" = "-32602" ] && [ "$(uds agent.config.get '{}' | jq -cS '.result.providers' 2>/dev/null)" = "$before" ]; then
+    pass "A4c: 비문자열 name → -32602, 설정 불변"
+else
+    fail "A4c: 비문자열 name → 코드 '$(ecode "$r")' (기대 -32602) 또는 설정이 달라짐"
+fi
+odd='{"providers":[{"name":"Gemini","api_key":[],"model":{}}]}'
+r="$(uds agent.config.set "$odd")"
+if [ -z "$(ecode "$r")" ] && [ "$(uds agent.config.get '{}' | jq -cS '.result.providers' 2>/dev/null)" = "$before" ]; then
+    pass "A4c: $odd → 변경 없음"
+else
+    fail "A4c: $odd → 코드 '$(ecode "$r")', 설정이 달라졌거나 거절됨"
+fi
 
 for name in --name -x -; do
     r="$(uds container.create "{\"name\":\"$name\"}")"

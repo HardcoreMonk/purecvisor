@@ -75,5 +75,14 @@ class VmDeleteJobContract(unittest.TestCase):
         self.assertNotIn("pcv_vm_delete_status_get", a)
 
 
+
+class VmDeleteZvolSettling(unittest.TestCase):
+                                                                                                           
+
+    def test_delete_worker_uses_settling_destroy(self):
+        text = strip_comments((ROOT / "src/modules/dispatcher/handler_vm_delete.c").read_text())
+        self.assertIn('pcv_zfs_destroy_settling("-r", zfs_dataset', text)
+        self.assertNotIn("pcv_zfs_destroy_locked(", text)
+
 if __name__ == "__main__":
     unittest.main()

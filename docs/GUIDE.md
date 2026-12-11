@@ -1422,9 +1422,18 @@ sudo cp systemd/purecvisor.logrotate /etc/logrotate.d/purecvisor
   - `maxsize 200M`, 14일 보존
   - `copytruncate` 사용
 
-Single Edge OVN local controller 준비 경로는 `ovn-controller` 재기동 직후
-파일 로그 레벨을 `ERR`로 낮춥니다. `OVNSB commit failed` 같은 INFO 폭주가
-재발하더라도 운영 로그가 무제한으로 불어나는 것을 막기 위한 안전장치입니다.
+Single Edge OVN local controller 준비 경로는 OVS 전역 키를 실제로 써서
+`ovn-controller`를 재시작한 기동에서만 파일 로그 레벨을 `ERR`로 낮춥니다.
+`OVNSB commit failed` 같은 INFO 폭주가 재발하더라도 운영 로그가 무제한으로 불어나는
+것을 막기 위한 안전장치입니다. 네 키가 이미 모두 같은 기동(평소 기동)에서는 재시작도
+로그 수준 변경도 하지 않으므로, 그 뒤 `ovn-controller`가 다시 뜨면(호스트 재부팅·패키지
+갱신·운영자 재시작) 배포판 기본 수준(`-vfile:info`)으로 돌아갑니다. 계속 `ERR`로 두려면
+호스트 쪽에서 `ovn-ctl`의 `--ovn-controller-log` 옵션을 줍니다 — 배포판 유닛이
+`/etc/default/ovn-host`의 `OVN_CTL_OPTS`를 `ovn-ctl`에 넘기므로 거기에 두는 것이 한 자리입니다
+(정확한 줄은 배포판 `ovn-ctl` 도움말로 확인하세요).
+
+**OVS 전역 키는 덮어쓰지 않습니다.** 데몬은 기동 때 `Open_vSwitch`의 `external_ids` 네 키(`ovn-remote`·`system-id`·`ovn-encap-type`·`ovn-encap-ip`)를 "없으면 쓰고, 같으면 건드리지 않고, 다르면 거부"합니다. 하나라도 다르면 아무 키도 쓰지 않고 `ovn-controller`도 재시작하지 않으며, 로그에 `OVS external_ids:<키> already has a different value … not overwritten`이 남습니다(데몬은 계속 뜨고 OVN 로컬 준비만 빠집니다). 호스트 주소나 `[ovn] encap_ip` 설정이 바뀐 뒤처럼 옛 값이 남았다면 운영자가 직접 고칩니다. 지금 값은 `ovs-vsctl get Open_vSwitch . external_ids:<키>`로 읽고, 맞는 값을 `ovs-vsctl set Open_vSwitch . external_ids:<키>=<값>`으로 쓴 뒤 데몬을 다시 시작하면 같은 값으로 인식해 그대로 둡니다. `ovn-encap-ip`는 `[ovn] encap_ip`를 설정했거나, 설정이 없을 때는 기본 경로의 출발지 주소여야 같다고 봅니다. 제품은 자기가 전에 쓴 값과 운영자가 둔 값을 구분하지 못하므로 옛 값을 알아서 고치지 않습니다.
+
 OVN 구축 성공은 `ovn-nbctl` 설치 여부가 아니라 Northbound/Southbound DB 조회,
 `ovn-northd` 동기화, `ovn-controller` active, 로컬 Chassis 등록까지 모두 확인한
 상태를 뜻합니다. 단일 노드는 DB를 TCP로 공개하지 않고 로컬 Unix socket을 사용합니다.
@@ -2863,6 +2872,10 @@ echo '{"jsonrpc":"2.0","method":"container.volume.detach","params":{
 },"id":"1"}' | nc -U /var/run/purecvisor/daemon.sock | python3 -m json.tool
 ```
 
+**컨테이너 읽기 범위(비ADMIN)**: 관리자가 아닌 계정은 **자기가 만든 컨테이너와 같은 테넌트 사용자의 컨테이너**만 본다(테넌트가 없으면 자기 것만, 소유 표지가 없는 컨테이너는 관리자만). `container.list`는 보이는 행만 돌려주고(건수·`offset`·`limit`도 거른 뒤 기준), `container.metrics`·`nic.list`·`snapshot.list`·`volume.list`·`health.get`은 범위 밖이거나 없는 이름에 같은 −32006 한 문구로 답한다. `container.volume.list`의 `host_path`는 관리자에게만 보이고 비ADMIN 응답에는 그 필드가 없다. 이름 없이 부르는 `container.health.get`(전체 프로브 목록)도 비ADMIN은 −32006이다.
+
+**컨테이너 이름이 실리는 그 밖의 통로(비ADMIN)**: 비동기 작업 완료 WebSocket 이벤트(`job.complete`)는 컨테이너 작업도 **내가 또는 같은 테넌트 사용자가 실행한 것만** 받는다(관리자가 내 컨테이너에 한 작업의 이벤트는 비ADMIN인 나에게 오지 않는다). `/metrics`의 컨테이너 줄과 `monitor.processes`의 컨테이너 행(컨테이너 유닛의 감시 프로세스 포함)은 보이는 컨테이너 것만 남는다.
+
 #### 컨테이너 볼륨 원본 규칙
 
 `host_path`(원본)는 데몬이 루트부터 한 성분씩 **심볼릭 링크를 따르지 않고** 열어 확인하고, 확인한 그 디렉터리를 붙인다(실행 중 attach는 확인한 fd 그대로, 정지 attach는 정규 경로를 config에 적는다). 그래서 **링크를 지나는 경로는 쓸 수 없다 — 실제 경로를 쓴다**(예: `/var/run/…` 대신 `/run/…`, merged-usr 배포판의 `/lib/…` 대신 `/usr/lib/…`). 데몬이 켤 때마다(`container.start`, 헬스 자동 재시작, 롤백 재시작) config에 남은 원본을 같은 방식으로 다시 확인하고, **확인한 그 원본을 root 전용 staging 자리(`/run/purecvisor-volstage/<이름>/`)에 붙인 뒤 liblxc에는 staging 경로만 넘긴다**(데몬이 시작마다 쓰는 런타임 config `/run/purecvisor/lxc-runtime/<이름>/config`, 전용 유닛의 `lxc-start -f`). 그래서 읽기 전용 볼륨은 컨테이너 안에서 쓰기 가능으로 바꿀 수 없고, 확인과 마운트 사이에 원본이 바뀌는 창도 없다. 영속 config(`<lxc_path>/<이름>/config`)는 실제 원본을 그대로 적는다. 컨테이너 안 `reboot`는 같은 staging을 다시 붙인다. config에 들어간 시작 검사 훅(`lxc.hook.pre-start = /usr/local/bin/pcvctl container volume-guard-hook`)은 볼륨 원본이 그 컨테이너 staging 밖이면(데몬 밖 `lxc-start`) 또는 상대 경로이면 시작을 거절하고, staging 경로에 링크가 끼었는지 다시 본다. 시작은 볼륨마다 컨테이너 안 대상 자리를 실행 중 attach와 같은 규칙으로 링크 없이 걷고 없으면 만든다(대상 경로가 컨테이너 안 링크를 지나면 시작 실패).
@@ -3816,6 +3829,8 @@ echo '{"jsonrpc":"2.0","method":"network.list","params":{},"id":"1"}' \
 > **멱등 삭제**: `network.delete`는 대상이 없어도 성공을 반환합니다 (재시도 안전).
 >
 > **제품이 만든 브리지만**: `network.delete`와 `network.mode_set`은 제품 기록(`/var/run/purecvisor/network/dnsmasq-<bridge>.meta` — `network.create`·기본 NAT 브리지 생성·물리 브리지 복원이 씀, 물리 브리지는 상태 파일)이 있는 브리지만 받습니다. 기록이 없는 브리지(호스트에서 직접 만든 것, `virbr0`·`lxcbr0` 등)는 삭제와 모드 변경이 거절되고 아무것도 바뀌지 않습니다. `force=true`는 VM 인터페이스 확인만 건너뛰며 이 판정과 무관합니다. 기록 없는 브리지를 없애려면 호스트에서 `ip link delete <bridge>`를 실행합니다. 기록은 데몬 재시작에는 남고, 재부팅하면 제품이 만든 브리지와 함께 사라집니다.
+
+> **`network.ovs.delete`는 DPDK 브리지 중 빈 것만**: `dpdk.bridge.create`가 만든 브리지(`external_ids:purecvisor-owner=dpdk-bridge`) 가운데 포트가 없는 것만 지웁니다. overlay 브리지는 비어 있어도 거절하므로 `overlay.delete`를 쓰십시오. 그 밖(`network.ovs.create`로 만든 브리지, `br-int`, Local VPC 브리지, VLAN fake 브리지, 호스트에서 직접 만든 것)과 포트가 남은 브리지도 `-32000`으로 거절되고 아무것도 바뀌지 않습니다. 없는 이름은 성공입니다. 거절된 브리지를 직접 만든 것이면 호스트에서 `ovs-vsctl del-br <bridge>`를 실행합니다.
 
 > **게스트 MTU 계약**: bridge NIC XML(정의 XML·`vm.start` 라이브 attach·핫플러그, 3경로 모두)은
 > attach/정의 시점 브리지 실측 MTU(`/sys/class/net/<bridge>/mtu` 단일 소스)로 `<mtu size='N'/>`를
@@ -5395,7 +5410,7 @@ VM 정의의 **관측된 변화**(vCPU·메모리·디스크·NIC·장치·한�
 
 `ws://127.0.0.1:8080/api/v1/ws/events`에 연결한 뒤 5초 안에 `{"type":"auth","token":"<access_token>"}`를 보내야 한다. 성공하면 `{"type":"auth_ok"}`가 오고, 5초 안에 인증하지 않으면 연결을 닫는다(URL의 `?token=`은 무시한다). 이벤트는 `{"type":…,"ts":…,"payload":{…}}` 형식이며 `metric`(텔레메트리 갱신마다, `payload.vm_count`)·`job.complete`·`healing`·`anomaly`·`forecast`가 온다.
 
-이벤트마다 받는 연결이 다릅니다. 호스트 이벤트(`metric`·`metrics-update`·`forecast`)는 인증된 연결 전부가 받습니다. VM 이름을 싣는 `healing`·`healing-request`·`anomaly`는 ADMIN 연결에만 갑니다. VM 작업 완료 `job.complete`는 ADMIN과 그 작업을 볼 수 있는 연결(행위자 본인·같은 테넌트 — 11.2)에만 가고, 재시작 뒤 결과 journal에서 복구한 작업의 완료는 ADMIN만 받습니다. AI 비교 `agent-comparison`은 비ADMIN 연결에 보이는 VM의 행만 남긴 사본(대상 VM이 없는 행은 사유 문구를 가림)으로 갑니다.
+이벤트마다 받는 연결이 다릅니다. 호스트 이벤트(`metric`·`metrics-update`·`forecast`)는 인증된 연결 전부가 받습니다. VM 이름을 싣는 `healing`·`healing-request`·`anomaly`는 ADMIN 연결에만 갑니다. VM 작업 완료 `job.complete`는 ADMIN과 그 작업을 볼 수 있는 연결(행위자 본인·같은 테넌트 — 11.2)에만 가고, 재시작 뒤 결과 journal에서 복구한 작업의 완료는 ADMIN만 받습니다. AI 비교 `agent-comparison`은 비ADMIN 연결에 보이는 VM의 행만 남긴 사본(대상 VM이 없는 행은 사유 문구를 가림)으로 갑니다. 컨테이너 작업 완료도 ADMIN과 그 작업을 볼 수 있는 연결(행위자 본인·같은 테넌트)에만 갑니다("컨테이너 읽기 범위(비ADMIN)" 단락 참조).
 
 ```javascript
 const ws = new WebSocket('ws://127.0.0.1:8080/api/v1/ws/events');
@@ -5581,6 +5596,8 @@ pcvctl backup history web-prod
 RPC(`backup.replicate`)를 직접 쓰는 경우 대상 노드의 SSH 호스트 키를 먼저 등록해야 한다(2.1.0). 복제 ssh는
 `StrictHostKeyChecking=yes`와 복제 전용 `/var/lib/purecvisor/replication_known_hosts`만 쓰며 `/root/.ssh/*`,
 `/etc/ssh/ssh_config`, 전역 known_hosts는 읽지 않는다. 등록·조회·삭제는 ADMIN 전용이다.
+
+복제 수신은 대상에서 강제(`zfs recv -F`)를 쓰지 않는다. 그래서 (1) 원격에 같은 이름의 기존 데이터셋이 있으면 전체 복제가 `destination ... exists` 로 거절되고, (2) 복제 뒤 원격에서 그 데이터셋에 쓰기가 있었으면 다음 증분이 `has been modified since most recent snapshot` 으로 실패한다. 둘 다 작업 실패(`jobs.get` 의 `error`)로 드러나며 원격 데이터는 건드리지 않는다. 운영자 조치: 원격 복제본을 확인해 쓰기를 버려도 되면 원격에서 `zfs rollback <데이터셋>@<마지막 복제 스냅숏>` 뒤 복제를 다시 하고, 아니면 원격 데이터셋을 `zfs rename` 으로 다른 이름으로 옮기거나 지운 뒤 전체 복제를 다시 한다. 원격 sudoers 가 수신 명령 줄을 고정해 두었다면 `-F` 없는 줄을 허용해야 한다.
 
 ```bash
 pcvctl backup hostkey scan node-b                 # 키 형식·지문·상태(untrusted|trusted|mismatch)
@@ -6426,7 +6443,7 @@ PureCVisor는 전용 하이퍼바이저 호스트를 전제로 호스트 전역 
 | `net.ipv4.ip_forward=1` | 데몬이 네트워크와 방화벽을 맞출 때 | **다시 끄지 않습니다.** 네트워크 삭제, 데몬 정지, 패키지 제거 뒤에도 켜진 채입니다. |
 | 모든 CPU의 cpufreq governor `performance`, THP defrag `defer+madvise` | `purecvisor-host-tuning.service`(설치 때 enable, 다음 부팅부터) | stop은 이전 값이 아니라 **고정값** `powersave`와 `madvise`를 씁니다. |
 | `/proc`를 `hidepid=2,gid=pcvmon`으로 다시 마운트 — 호스트의 모든 사용자에게 적용 | `proc-hidepid.service`(설치 때 enable, 다음 부팅부터) | stop은 이전 마운트 옵션이 아니라 **고정 옵션**(`hidepid=0`)으로 다시 마운트합니다. |
-| OVS 전역 `external_ids`의 `ovn-remote`·`system-id`·`ovn-encap-type`·`ovn-encap-ip`, `ovn-controller` 재시작과 로그 수준 | OVN을 쓸 수 있는 호스트의 데몬 기동 | **이전 값으로 되돌리지 않고** 끄는 설정 키도 없습니다. |
+| OVS 전역 `external_ids`의 `ovn-remote`·`system-id`·`ovn-encap-type`·`ovn-encap-ip`, `ovn-controller` 재시작과 로그 수준 | OVN을 쓸 수 있는 호스트의 데몬 기동 — 없는 키만 쓰고 다른 값이 있으면 쓰지 않습니다 | **이전 값으로 되돌리지 않고** 끄는 설정 키도 없습니다. |
 | open-iscsi node DB(`/etc/iscsi/nodes`)의 CHAP 설정 | CHAP를 설정해 iSCSI target을 쓸 때 | 쓴 값을 되돌리지 않습니다. |
 
 #### 제품 객체 밖까지 닿는 효과
@@ -7727,7 +7744,7 @@ SIGHUP 시 비파괴적 재로드: `[alert]` 임계값, `log_level`, `pool_max_c
 | 줄 | 동시 실행 | 대기 칸 | RPC |
 |---|---:|---:|---|
 | libvirt 읽기 | 2 | 32 | `monitor.fleet`, `quota.get`, `vm.cpu.stats`, `vm.memory.stats`, `vm.blkio.get`, `vm.usb.list`, `device.nic.list`, `vm.vnc`, `get_vnc_info`, `qos.vm.get`, `resource.unregistered.list`, `host.device.list`, `vm.sla.report`. 비ADMIN의 `vm.metrics`·`vm.guest.agent.status`·`vm.guest.fsinfo`·`vm.guest.ping`·`monitor.metrics`는 VM 읽기 사전 검사만 이 줄에서 하고 처리는 메인 루프로 돌아간다 |
-| 범위 읽기 | 2 | 32 | `monitor.vm.diag`, `monitor.processes`, `vm.numa.info`, `backup.policy.list`, `vm.snapshot.schedule.list`, `security_group.list`, `healing.history`, `security.event.list`, `security.event.get`, `security.action.pending`, `alert.history`, `agent.history`, `jobs.list`, `jobs.get`, `vm.delete.status` — 메모리·sqlite만 읽고 libvirt·외부 명령을 부르지 않는다(외부 명령 읽기 줄이 묶여도 따로 돈다) |
+| 범위 읽기 | 2 | 32 | `monitor.vm.diag`, `monitor.processes`, `vm.numa.info`, `backup.policy.list`, `vm.snapshot.schedule.list`, `security_group.list`, `healing.history`, `security.event.list`, `security.event.get`, `security.action.pending`, `alert.history`, `agent.history`, `jobs.list`, `jobs.get`, `vm.delete.status` — 메모리·sqlite만 읽고 libvirt·외부 명령을 부르지 않는다(외부 명령 읽기 줄이 묶여도 따로 돈다) 비ADMIN의 `container.metrics`·`container.nic.list`·`container.snapshot.list`·`container.health.get`은 컨테이너 소유 확인(스탬프 파일·sqlite)만 이 줄에서 하고 처리는 메인 루프로 돌아간다 |
 | 외부 명령 읽기 | 2 | 32 | `dpdk.list`, `dpdk.status`, `gpu.list`, `gpu.metrics`, `sriov.list`, `backup.history`, `container.env.list`, `container.volume.list`, `network.host.info`, `network.info`, `network.qos.get`, `storage.pool.health`, `vm.snapshot.list`, `push.subscribe` |
 | 망 변경 | 1 | 8 | `security_group.create`·`delete`·`detach`·`rule.add`·`rule.remove`, `vm.security_group.set`, `dpdk.bind`·`unbind` |
 | 저장소 변경 | 1 | 8 | `storage.pool.create`, `vm.snapshot.create`·`delete`·`delete_all` |

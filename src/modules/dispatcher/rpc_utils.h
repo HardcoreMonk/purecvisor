@@ -217,6 +217,7 @@ gboolean pcv_rpc_params_is_object_array(JsonObject *params, const gchar *key);
                                                                                            
                                               
                                                                                               
+JsonObject *pcv_rpc_request_params(JsonObject *request);
    
 gboolean pcv_rpc_params_get_bool(JsonObject *params, const gchar *key, gboolean default_value, gboolean *out);
 

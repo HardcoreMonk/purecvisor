@@ -216,9 +216,9 @@ _on_container_clone_done(GObject *src __attribute__((unused)),
 
     pcv_audit_log(pcv_drain_task_actor(res), "container.clone", target,
                   ok ? "ok" : "fail", ok ? 0 : PURE_RPC_ERR_ZFS_OPERATION, 0, "local");
-    pcv_ws_broadcast_job_complete(job_id, "container.clone",
+    pcv_ws_broadcast_job_complete_scoped(job_id, "container.clone",
                                   ok ? "completed" : "failed",
-                                  ok ? NULL : (error ? error->message : "container clone failed"));
+                                  ok ? NULL : (error ? error->message : "container clone failed"), pcv_drain_task_actor(res), pcv_drain_task_actor_tenant(res));
 
     if (error) g_error_free(error);
     g_free(job_id);

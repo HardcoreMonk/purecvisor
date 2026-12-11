@@ -135,7 +135,9 @@ ALLOWED_CALLERS = {
     "src/modules/resource/vm_read_filter.c": None,                                    
     "src/modules/resource/resource_gate.c": None,                                           
     "src/modules/dispatcher/handler_monitor_diag.c": {"_vm_diag_read_visible", "handle_monitor_vm_diag"},               
-    "src/api/dispatcher_owner_scope.c": {"pcv_disp_vm_read_allowed"},                
+    "src/api/dispatcher_owner_scope.c": {"pcv_disp_vm_read_allowed", "pcv_disp_container_read_allowed"},
+    "src/modules/dispatcher/handler_container.c": {"pcv_container_list_compute"},
+    "src/modules/dispatcher/handler_container_mode.c": {"pcv_container_rows_filter_visible"},
     "src/modules/dispatcher/handler_vm_lifecycle.c": {"vm_list_worker"},            
     "src/modules/dispatcher/handler_monitor.c": {"pcv_monitor_fleet_collect", "handle_monitor_processes"},                            
     "src/modules/dispatcher/handler_vm_admin.c": {"handle_vm_numa_info", "handle_vm_delete_status"},               
@@ -473,7 +475,7 @@ def precheck_wiring_violations(disp_src: str, policy_src: str) -> list[str]:
         d = _dispatch_fn(disp_src, "purecvisor_dispatcher_dispatch")
     except AssertionError as e:
         return [str(e)]
-    m = re.search(r"if\s*\(\s*caller_role\s*<\s*PCV_ROLE_ADMIN\s*&&\s*pcv_disp_vm_read_needs_precheck\(\s*method\s*\)\s*\)", d)
+    m = re.search(r"if\s*\(\s*caller_role\s*<\s*PCV_ROLE_ADMIN\s*&&\s*\(\s*pcv_disp_vm_read_needs_precheck\(\s*method\s*\)\s*\|\|\s*pcv_disp_container_read_needs_precheck\(\s*method\s*\)\s*\)\s*\)", d)
     if not m:
         out.append("dispatch: 이어받기 분기가 caller_role < PCV_ROLE_ADMIN 을 먼저 보지 않는다")
     sub_at = d.find("pcv_rpc_offload_submit_precheck(")
@@ -481,8 +483,9 @@ def precheck_wiring_violations(disp_src: str, policy_src: str) -> list[str]:
     off_at = d.find("pcv_rpc_offload_submit(")
     if sub_at < 0 or not (0 <= role_at < sub_at < off_at):
         out.append("dispatch: 순서가 역할 검사 → 사전 검사 제출 → 레인 제출이 아니다")
-    if not re.search(r"pcv_rpc_offload_submit_precheck\(\s*&preq\s*,\s*PCV_OFFLOAD_LANE_LIBVIRT_READ\s*,\s*_dispatch_continue_main\s*\)", d):
-        out.append("dispatch: 사전 검사가 LIBVIRT_READ·_dispatch_continue_main 이 아니다")
+
+    if not re.search(r"pcv_rpc_offload_submit_precheck\(\s*&preq\s*,\s*pcv_disp_container_read_needs_precheck\(\s*method\s*\)\s*\?\s*PCV_OFFLOAD_LANE_SCOPE_READ\s*:\s*PCV_OFFLOAD_LANE_LIBVIRT_READ\s*,\s*_dispatch_continue_main\s*\)", d):
+        out.append("dispatch: 사전 검사가 (컨테이너 SCOPE_READ | VM LIBVIRT_READ)·_dispatch_continue_main 이 아니다")
     try:
         cont = _dispatch_fn(disp_src, "_dispatch_continue_main")
         need = ("pcv_rpc_completion_begin(", "pcv_rpc_completion_set_actor(", "pcv_rpc_completion_set_actor_tenant(",
@@ -945,9 +948,10 @@ def ws_legacy_violations(texts: dict[str, str]) -> list[str]:
         n = len(LEGACY_JOB_CALL.findall(c_blocks.masked(texts[rel])))
         if n:
             out.append(f"{rel}: 옛 job.complete 방송 {n}곳(행위자 없는 전부 분배)")
+
     n = sum(len(LEGACY_JOB_CALL.findall(c_blocks.masked(texts[rel]))) for rel in WS_LEGACY_CONTAINER)
-    if n != 10:
-        out.append(f"컨테이너 옛 방송 {n}곳(기대 10 — R10 그대로)")
+    if n != 0:
+        out.append(f"컨테이너 옛 방송 {n}곳(기대 0 — _scoped 로 옮겼다)")
     return out
 
 
@@ -1252,8 +1256,8 @@ class VmReadScopeContract(unittest.TestCase):
         d, p = _read(DISPATCHER), _read(POLICY)
         self.assertEqual(precheck_wiring_violations(d, p), [])
                                                       
-        bad = d.replace("if (caller_role < PCV_ROLE_ADMIN && pcv_disp_vm_read_needs_precheck(method)) {",
-                        "if (pcv_disp_vm_read_needs_precheck(method)) {", 1)
+        bad = d.replace("if (caller_role < PCV_ROLE_ADMIN &&\n        (pcv_disp_vm_read_needs_precheck(method) || pcv_disp_container_read_needs_precheck(method))) {",
+                        "if (pcv_disp_vm_read_needs_precheck(method) || pcv_disp_container_read_needs_precheck(method)) {", 1)
         self.assertNotEqual(bad, d)
         self.assertTrue(precheck_wiring_violations(bad, p))
                                              

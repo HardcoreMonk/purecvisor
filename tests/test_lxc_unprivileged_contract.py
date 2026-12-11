@@ -333,7 +333,7 @@ class LxcUnprivilegedContract(unittest.TestCase):
             out.append("release hook: one join, two releases, ctx stays for the completion callback")
                                                                                
         cb = fns.get("_on_container_clone_done", "")
-        cseq = [cb.find("pcv_lxc_clone_finish(res, &error)"), cb.find("pcv_audit_log("), cb.find("pcv_ws_broadcast_job_complete("),
+        cseq = [cb.find("pcv_lxc_clone_finish(res, &error)"), cb.find("pcv_audit_log("), cb.find("pcv_ws_broadcast_job_complete_scoped("),
                 cb.find("_container_clone_audit_ctx_free(ctx);")]
         if not cls._seq_ok(cseq):
             out.append(f"callback: finish < audit < ws < ctx free {cseq}")
@@ -747,7 +747,7 @@ class LxcUnprivilegedContract(unittest.TestCase):
         rej = raw_fns.get("pcv_container_start_report_rejected", "")
         for need in ('pcv_audit_log(actor, "container.start", name, denied ? "denied" : "fail",',
                      "denied ? PURE_RPC_ERR_CONFLICT : PURE_RPC_ERR_BUSY",
-                     'pcv_ws_broadcast_job_complete(job_id, "container.start", "failed", reason)',
+                     'pcv_ws_broadcast_job_complete_scoped(job_id, "container.start", "failed", reason, actor,',
                      'g_strdup_printf("container.start:%s", name)', "const gboolean denied = why == PCV_CTR_START_DENIED;"):
             if need not in rej:
                 out.append(f"report_rejected: {need}")

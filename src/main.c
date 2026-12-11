@@ -181,6 +181,7 @@
 #include "modules/security/pcv_suricata_ips.h"                                      
 #include "modules/security/pcv_suricata_ips_rules.h"                                            
 #include "modules/network/tenant_overlay.h"                                
+#include "modules/virt/vm_overlay_boot.h"
 #include "api/hot_reload.h"                                          
 #include "api/ws_server.h"                                               
 #include "modules/storage/storage_tier.h"                       
@@ -1338,13 +1339,17 @@ int main(int argc, char *argv[]) {
             int ndom = virConnectListAllDomains(rc, &doms,
                                                 VIR_CONNECT_LIST_DOMAINS_ACTIVE);
             if (ndom >= 0) {
+                GHashTable *wired = pcv_vm_overlay_wired_member_vms(NULL);
                 GHashTable *running = g_hash_table_new_full(g_str_hash, g_str_equal,
                                                             g_free, NULL);
                 for (int i = 0; i < ndom; i++) {
                     const char *nm = virDomainGetName(doms[i]);
                     if (nm) g_hash_table_add(running, g_strdup(nm));
+                    if (nm && wired) (void)pcv_vm_overlay_boot_guard(doms[i], nm, wired);
                     virDomainFree(doms[i]);
                 }
+                if (wired) { (void)pcv_vm_overlay_reap_unwired_running(running, wired); g_hash_table_unref(wired); }
+                else g_warning("[ovl5] 부트 점검 스킵 — endpoint 목록 조회 실패");
                 free(doms);
 
                 guint reaped = 0;

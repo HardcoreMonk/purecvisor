@@ -83,6 +83,9 @@ gboolean pcv_repl_hostkey_require(const gchar *target_node, GError **error);
                                                         
 PcvReplHostkeyErrorCode pcv_repl_classify_ssh_stderr(const gchar *ssh_stderr);
 
+                                                                                                                          
+gchar *pcv_repl_stderr_summary(const gchar *ssh_stderr);
+
                                                                                              
                                                                                 
 void pcv_repl_set_ssh_error(GError **error, const gchar *target_node, const gchar *ssh_stderr);

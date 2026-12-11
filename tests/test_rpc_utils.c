@@ -330,6 +330,45 @@ static void test_params_get_bool_type_safe(void) {
     g_object_unref(pr);
 }
 
+static void count_json_critical(const gchar *domain, GLogLevelFlags level, const gchar *message, gpointer data) {
+    (void)domain; (void)level; (void)message;
+    (*(guint *)data)++;
+}
+
+static void test_request_params(void) {
+    guint criticals = 0;
+    guint handler = g_log_set_handler("Json", G_LOG_LEVEL_CRITICAL | G_LOG_FLAG_FATAL, count_json_critical, &criticals);
+    const gchar *none[] = { "{\"method\":\"vm.list\",\"params\":[],\"id\":\"e4\"}", "{\"params\":[{}]}",
+        "{\"params\":\"x\"}", "{\"params\":1}", "{\"params\":true}", "{\"params\":null}", "{}", NULL };
+    for (const gchar **req = none; *req; req++) {
+        JsonObject *o = parse_resp(*req);
+        g_assert_null(pcv_rpc_request_params(o));
+        json_object_unref(o);
+    }
+    JsonObject *o = parse_resp("{\"params\":{\"name\":\"vm-a\"}}");
+    JsonObject *p = pcv_rpc_request_params(o);
+    g_assert_true(p == json_object_get_object_member(o, "params"));
+    g_assert_cmpstr(json_object_get_string_member(p, "name"), ==, "vm-a");
+    json_object_unref(o);
+    g_assert_null(pcv_rpc_request_params(NULL));
+    g_log_remove_handler("Json", handler);
+    g_assert_cmpuint(criticals, ==, 0);
+}
+
+static void test_params_get_string_no_critical(void) {
+    guint criticals = 0;
+    guint handler = g_log_set_handler("Json", G_LOG_LEVEL_CRITICAL | G_LOG_FLAG_FATAL, count_json_critical, &criticals);
+    JsonObject *o = parse_resp("{\"a\":[],\"o\":{},\"n\":1,\"b\":true,\"z\":null,\"e\":\"\",\"s\":\"vm.list\"}");
+    for (const gchar *const *k = (const gchar *const[]){ "missing", "a", "o", "n", "b", "z", NULL }; *k; k++)
+        g_assert_null(pcv_rpc_params_get_string(o, *k));
+    g_assert_cmpstr(pcv_rpc_params_get_string(o, "e"), ==, "");
+    g_assert_cmpstr(pcv_rpc_params_get_string(o, "s"), ==, "vm.list");
+    g_assert_null(pcv_rpc_params_get_string(NULL, "s"));
+    json_object_unref(o);
+    g_log_remove_handler("Json", handler);
+    g_assert_cmpuint(criticals, ==, 0);
+}
+
 static void test_params_is_object_array(void) {
     JsonParser *pr = json_parser_new();
     g_assert_true(json_parser_load_from_data(pr,
@@ -400,4 +439,6 @@ void test_rpc_utils_register(void) {
     g_test_add_func("/rpc_utils/params_get_int_alias_alias_key", test_params_get_int_alias_alias_key);
     g_test_add_func("/rpc_utils/params_get_int_alias_missing_key", test_params_get_int_alias_missing_key);
     g_test_add_func("/rpc_utils/params_is_object_array", test_params_is_object_array);
+    g_test_add_func("/rpc_utils/request_params", test_request_params);
+    g_test_add_func("/rpc_utils/params_get_string_no_critical", test_params_get_string_no_critical);
 }
