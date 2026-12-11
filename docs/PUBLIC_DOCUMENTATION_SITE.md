@@ -4,7 +4,7 @@
 
 > 상태: 운영 중, main push 기반 Pages 자동 배포
 > 승인일: 2026-08-21
-> 현행화 기준: 2026-09-16
+> 현행화 기준: 2026-12-12
 > 공개 주소: `https://purecvisor.site`
 > 저장소: `HardcoreMonk/purecvisor`
 
@@ -78,6 +78,16 @@ Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web
   OVN/NFV Load Balancer와 VM 자동 포트 내부 helper는 사용자 기능으로 노출하지 않으며,
   generic OVN과 Local VPC OVN backend의 지원 gate를 분리한다.
 
+## 2026-12-12 공개 현황
+
+- 공개 최신 릴리스는 `v2.2.2`(2026-12-09)이고, 공개 main은 그 위에 새 릴리스 없이 2026-12-12 변경을
+  더한 상태다. 제품 버전은 2.2.2 그대로이며 변경은 `CHANGELOG.md`의 "2.2.2 이후 변경"을 따른다.
+- 사이트 입력은 가이드 두 벌의 2026-12-12 변경 문단, 가이드 검증 수치(C 단위 시험 2966개 통과·UI 시험 774개),
+  landing의 한국어·영어 마지막 갱신일(2026-12-12)을 현재 값으로 맞췄다. 데이터베이스 구성도는 2.2.2의
+  Operations DB 두 파일(`pcv_webpush.db`, `vm_config_history.db`) 그대로다.
+- landing 대시보드 캡처 4장은 2026-12-12에 다시 촬영했다. 기능 검증 영상(16편)은 촬영 당시의 화면이며
+  영상 안내문이 "촬영 당시"로 범위를 밝힌다. 아래 날짜별 수치는 해당 회차의 역사 증거다.
+
 ## 2026-09-16 공개 현황
 
 - 현재 제품 소스 기준은 `e028ef2`다. `5e84387`의 VM 삭제 NVRAM 보존과 선택형 LXC
@@ -130,7 +140,7 @@ Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web
   연결을 한 화면에 유지하며 Multi Edge 전용 기능은 표시하지 않는다. 세 DB 노드는
   `vm_state.db`, `pcv_audit.db`, `pcv_jobs.db`, `rbac.db`, `pcv_security.db`,
   `security_groups.db`, `vpc.db`, `pcv_webpush.db`, `vm_config_history.db`, `resource_registry.db`를 모두 명시한다.
-  2.2.1 뒤 공개 main에서 더해진 VM 구성 변경 이력 DB `vm_config_history.db`는 Operations DB 노드에 두 번째 파일로
+  2.2.2에서 더해진 VM 구성 변경 이력 DB `vm_config_history.db`는 Operations DB 노드에 두 번째 파일로
   적는다(노드 높이만 한 줄 늘리고 배치는 다시 렌더하지 않았다).
   2.1.0에서 더해진 자원 등록 DB `resource_registry.db`는 WAL을 쓰지 않는 별도 노드로 두고
   Workload·Network·Storage·Security 도메인에서 연결한다. 직접 HTTPS SVG도 같은 노드와 연결을 가진다.

@@ -1,5 +1,5 @@
 # PureCVisor Single Edge 운영 가이드
-> **2026-12-09 공개 소스 기준 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다.
+> **2026-12-09 공개 소스 기준 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다. 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
 > 전에 성공하던 호출 일부를 이제 거절합니다. 변경 목록과 업그레이드·원복 안내는 저장소의 `CHANGELOG.md` 2.2.2 항목을 따릅니다.
 > 전용 업링크 브리지나 Local VPC를 쓰는 호스트는 업그레이드 전에 그 항목의 '업그레이드 시 확인할 점'을 먼저 확인합니다.
 
@@ -82,9 +82,9 @@
 단일 노드 배포 뒤 `purecvisorsd`는 항상 active여야 하고, NGINX는 선택형 외부 TLS 종료 모드에서만 active 조건입니다.<br>
 선택한 모드의 `/api/v1/health`, `/api/v1/version`과 BPF 상태 검사가 통과해야 합니다.
 
-**2026-12-09 공개 현황:** 공개 `2.2.2` 릴리스는 2.2.1 위에 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 더한 릴리스이며 Single Edge 범위를 유지합니다.
+**2026-12-09 공개 현황:** 공개 `2.2.2` 릴리스는 2.2.1 위에 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 더한 릴리스이며 Single Edge 범위를 유지합니다. 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
 
-게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다.
+게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다. 2026-12-12 변경의 게시 전 검증에서는 C 단위 시험이 각각 2966개 통과(환경 의존 25개 생략, 전체 2991개), UI 시험이 774개였습니다.
 
 지정 공개 소스 검증은 통과했지만 전체 소스 감사와 지원 환경 인증은 미완료이며, 전체 감사 판정은 `FAIL(미완료)`입니다. 회차별 결과와 GPU Passthrough 영상의 검증 범위는 [품질 게이트의 공개 현황](/ko/development/quality-gates/#228-2026-09-15-공개-소스문서-현황)을 따릅니다.
 
@@ -200,7 +200,7 @@ PureCVisor는 외부 DBMS 없이 로컬 SQLite 데이터베이스 10개(대부�
 사용합니다.
 
 - **Core·identity·security·network DB 7개**: `vm_state.db`, `pcv_audit.db`, `pcv_jobs.db`, `rbac.db`, `pcv_security.db`, `security_groups.db`, `vpc.db`
-- **Operations DB 2개**: `pcv_webpush.db`, `vm_config_history.db`(VM 구성 변경 이력 — 관측 기록, 2.2.1 뒤 공개 main)
+- **Operations DB 2개**: `pcv_webpush.db`, `vm_config_history.db`(VM 구성 변경 이력 — 관측 기록, 2.2.2)
 - **호스트 자원 경계 DB 1개**: `resource_registry.db`(호스트 자원 등록·테넌트 허용·VPC 주소 풀, 2.1.0)
 - **Desired state**: network, overlay, QoS, BPF와 backup 설정
 - **Virtualization**: libvirt, QEMU, KVM과 LXC
@@ -2127,7 +2127,7 @@ Web UI CPU 핀 화면도 같습니다. vCPU 번호와 물리 CPU 목록(예: `0-
 }
 ```
 
-이 조회는 VM 설정을 바꾸지 않는다(2.2.1 뒤 공개 main부터 — 2.2.1까지는 조회할 때마다 게스트 balloon 통계 주기를 5초로 바꿨다). 게스트가 통계를 보고하지 않으면(통계 주기 0, balloon 드라이버 없음) `guest_stats`가 `false`이고 게스트 값(`unused_kb`, `available_kb`, `usable_kb`, `swap_in`, `swap_out`)이 빠진다. `actual_balloon_kb`와 `rss_kb`는 호스트 쪽 값이라 그대로 나온다. PureCVisor가 만든 VM은 통계 주기 10초가 기본이다. Web UI와 `pcvctl vm memory-stats`는 빠진 값을 `-`로 보이고 "게스트 메모리 통계 없음"을 한 줄 알린다.
+이 조회는 VM 설정을 바꾸지 않는다(2.2.2부터 — 2.2.1까지는 조회할 때마다 게스트 balloon 통계 주기를 5초로 바꿨다). 게스트가 통계를 보고하지 않으면(통계 주기 0, balloon 드라이버 없음) `guest_stats`가 `false`이고 게스트 값(`unused_kb`, `available_kb`, `usable_kb`, `swap_in`, `swap_out`)이 빠진다. `actual_balloon_kb`와 `rss_kb`는 호스트 쪽 값이라 그대로 나온다. PureCVisor가 만든 VM은 통계 주기 10초가 기본이다. Web UI와 `pcvctl vm memory-stats`는 빠진 값을 `-`로 보이고 "게스트 메모리 통계 없음"을 한 줄 알린다.
 
 #### NIC 관리
 
@@ -5059,12 +5059,12 @@ Web UI에서는 다음 화면이 이 응답을 쓴다. 값이 없는 칸은 `—
 - **새 호스트·표본기 계열:** `purecvisor_host_vcpu_allocated{scope="running|defined"}`·`purecvisor_host_memory_allocated_bytes{scope="running_max|defined_max|running_alloc"}`·`purecvisor_host_logical_cpus`, `purecvisor_vm_diag_sample_age_seconds`·`purecvisor_vm_diag_vms{quality}`·`purecvisor_vm_diag_truncated`·`purecvisor_vm_diag_prom_truncated`(64대 밖이라 VM 계열을 내지 않은 실행 VM 수).
 - **되돌릴 때:** 이 변경 전 데몬으로 되돌리면 새 데몬이 저장한 계수 체크포인트(`/var/lib/purecvisor/prom_counters.json`)의 라벨별 counter 때문에 렌더마다 `Metric type mismatch` 경고가 찍힐 수 있다. 반영 전에 그 파일 사본을 두고, 원복 때 이전 데몬을 띄우기 전에 사본으로 되돌린다.
 
-#### Prometheus 출력 변경(2.2.1 뒤 공개 main, 자가치유 발동 계수)
+#### Prometheus 출력 변경(2.2.2, 자가치유 발동 계수)
 
 - **발동 계수의 뜻이 바뀌었다:** `purecvisor_healing_policy_triggered_total{policy}`는 전에는 dry-run(연습) 모드의 발동만 셌고 active(실전) 모드에서는 늘 0이었다. 이제 모드와 무관하게 정책이 발동할 때마다 그 정책 라벨이 1 늘어난다. "발동"은 쿨다운·차단기·레이트 리밋을 통과해 정책이 실행 단계에 들어간 것이다. restart 대상 VM이 재시작 브레이커에 막혀 건너뛴 경우도 발동으로 센다. 실제로 조치한 횟수는 그대로 `purecvisor_healing_actions_total{policy,action}`이다.
 - **영향:** active 모드 호스트에서는 반영 뒤 이 계열이 0에서 늘기 시작한다. 이 값으로 "dry-run에서 걸렸을 횟수"를 보던 패널·알림은 모드 구분 없이 발동 수로 읽는다. 저장소 안에는 이 이름을 쓰는 알림 규칙·Grafana JSON이 없다.
 
-#### Prometheus 출력 변경(2.2.1 뒤 공개 main, VM 식별 라벨)
+#### Prometheus 출력 변경(2.2.2, VM 식별 라벨)
 
 외부 Prometheus·Grafana로 VM 성능 이력을 오래 쌓을 때 VM을 확실히 잇도록 VM 라벨을 바로잡았다. 계열 이름은 그대로다.
 
@@ -5344,7 +5344,7 @@ remote_write:
 
 - 중앙 Prometheus가 원격에서 직접 긁는 구성은 권하지 않습니다 — 지금은 ADMIN 키만 VM 계열을 모두 받습니다(전체 관리 권한). 전달 헤더를 붙이지 않는 사용자 프록시 뒤에 두지 않습니다(직접 로컬로 보입니다 — 8.10).
 - 스크레이프 간격은 15초를 권합니다. 표본기 주기가 5초라 더 짧게 긁어도 새 값이 없습니다. `rate()` 창은 간격의 4배 이상(`[1m]`~`[2m]`)으로 둡니다.
-- **VM 신원 라벨:** 오래 쌓는 이력은 이름이 아니라 `vm_uuid`로 VM을 잇습니다(8.1 "Prometheus 출력 변경(2.2.1 뒤 공개 main, VM 식별 라벨)"). 패널과 기록 규칙은 `by (vm_uuid)`로 묶고 이름(`vm`·`vm_name`)은 표시에만 씁니다 — 이름을 바꾸거나 지운 VM의 이름을 다시 써도 시계열이 섞이지 않습니다. VM 계열은 실행 VM (이름, UUID) 순 앞 64대이고, 밖에 남은 실행 VM 수는 `purecvisor_vm_diag_prom_truncated`가 알려 줍니다.
+- **VM 신원 라벨:** 오래 쌓는 이력은 이름이 아니라 `vm_uuid`로 VM을 잇습니다(8.1 "Prometheus 출력 변경(2.2.2, VM 식별 라벨)"). 패널과 기록 규칙은 `by (vm_uuid)`로 묶고 이름(`vm`·`vm_name`)은 표시에만 씁니다 — 이름을 바꾸거나 지운 VM의 이름을 다시 써도 시계열이 섞이지 않습니다. VM 계열은 실행 VM (이름, UUID) 순 앞 64대이고, 밖에 남은 실행 VM 수는 `purecvisor_vm_diag_prom_truncated`가 알려 줍니다.
 
 Grafana 패널 질의 예(`$vm_uuid`는 대시보드 변수):
 
@@ -5368,7 +5368,7 @@ Grafana 패널 질의 예(`$vm_uuid`는 대시보드 변수):
 
 ### 8.10.2 VM 구성 변경 이력
 
-VM 정의의 **관측된 변화**(vCPU·메모리·디스크·NIC·장치·한도·autostart·PCV metadata)를 VM UUID 단위로 1년(기본) 보관합니다(2.2.1 뒤 공개 main). 데몬이 libvirt 이벤트·VM 조작 요청 완료·15분 대조 스캔·기동 확인 때 정의를 읽어 지난번과 다를 때만 한 줄 적습니다 — VM을 켜고 끄기만 해서는 적지 않습니다. 감사(누가 무엇을 불렀나, 30일)와 다른 기록이며 둘을 행위자·메서드·시각으로 대조합니다.
+VM 정의의 **관측된 변화**(vCPU·메모리·디스크·NIC·장치·한도·autostart·PCV metadata)를 VM UUID 단위로 1년(기본) 보관합니다(2.2.2). 데몬이 libvirt 이벤트·VM 조작 요청 완료·15분 대조 스캔·기동 확인 때 정의를 읽어 지난번과 다를 때만 한 줄 적습니다 — VM을 켜고 끄기만 해서는 적지 않습니다. 감사(누가 무엇을 불렀나, 30일)와 다른 기록이며 둘을 행위자·메서드·시각으로 대조합니다.
 
 - **화면:** VM 상세 `타임라인` 탭 위쪽 "구성 변경(서버 기록)". 줄을 누르면 경로별 이전·이후 값을 봅니다. 탭을 열 때 한 번만 부르고 스스로 새로 고치지 않습니다("새로고침"·"더 보기").
 - **REST:** `GET /api/v1/vms/{name}/config-history`, `GET /api/v1/vm-config-history?vm=&uuid=&since=&until=&limit=&cursor=`(시각은 unix ms, limit 1~200·기본 50, 기간 기본 최근 7일), `GET /api/v1/vm-config-history/{id}`(id = 32자 hex). RPC `vm.config.history.list`·`vm.config.history.get`(VIEWER).
@@ -6748,8 +6748,8 @@ per-VM PSI 연결 전의 이상탐지는 `/proc/pressure/*`의 **노드 전역 P
 - **노드 전역 수집은 그대로**다. 기존 대시보드 의존은 변하지 않는다.
 
 여기서 붙는 VM 라벨을 이상탐지가 읽어 치유 액션에 `target_vm`으로 넘긴다. 그 결과
-자가치유가 "호스트 어딘가"가 아니라 **대상 VM을 지목해** 판단할 수 있게 됐다. 2.2.1 뒤 공개 main부터 VM 종류 계열은
-libvirt 도메인과 맞춘 실제 이름(`vm_name`)과 UUID(`vm_uuid`)를 달고, 이상탐지는 UUID를 대상으로 넘긴다(8.1 "Prometheus 출력 변경(2.2.1 뒤 공개 main, VM 식별 라벨)").
+자가치유가 "호스트 어딘가"가 아니라 **대상 VM을 지목해** 판단할 수 있게 됐다. 2.2.2부터 VM 종류 계열은
+libvirt 도메인과 맞춘 실제 이름(`vm_name`)과 UUID(`vm_uuid`)를 달고, 이상탐지는 UUID를 대상으로 넘긴다(8.1 "Prometheus 출력 변경(2.2.2, VM 식별 라벨)").
 
 - **자동 watch 등록/회수**: 매 주기 mark → discover → sweep. 새 시계열이 보이면 등록하고, **3주기 연속** 보이지 않을 때만 회수한다(1주기 결손으로 지우면 5분치 학습분이 날아가고 워밍업으로 되돌아간다). 렌더 결과를 한 번도 못 읽은 주기는 동기화를 아예 건너뛴다 — "못 봤다"를 "사라졌다"로 읽으면 레지스트리 일시 장애 한 번에 전 VM 감시가 회수되기 때문이다.
 - **슬롯**: 자동 64 + 고정 예약 16 = 80. 고정 감시 10건이 자동 등록에 밀려나지 않음이 컴파일 시점 불변식(`static_assert`)으로 고정돼 있다.
@@ -7984,7 +7984,7 @@ raw 숫자 리터럴로 별도 의미를 만들지 않습니다.
 | Web UI | `ui/modules/*.js` 33개, 추적 UI 파일 68개 |
 | 테스트 파일 | `tests/` C 212개, `tests/integration/` 153개, `tests/ui/*.test.mjs` 82개 |
 | 공개 문서 사이트 | 21개 운영 가이드 장 + DB 아키텍처, 8개 분류·22개 문서 |
-| 공개 소스 검증 기록 | release·debug 빌드 각각 C 2946 PASS·25 SKIP, audit startup 5 PASS, UI 774 PASS |
+| 공개 소스 검증 기록 | release·debug 빌드 각각 C 2946 PASS·25 SKIP, audit startup 5 PASS, UI 774 PASS (2026-12-12 변경: C 2966 PASS·25 SKIP) |
 | 계약 게이트 | `make check-all` 48개 — 정확한 목록은 Makefile 의존성과 22.4절 |
 | 운영 인증 경계 | 지정 시험 통과와 전체 감사·지원 환경 인증은 별도이며 22.8절 참조 |
 
@@ -8459,7 +8459,7 @@ chmod +x .git/hooks/commit-msg
 | 4 계열 | 변경 영역별 계약 게이트와 도움말 수 검사 (`scripts/pre-commit`의 조건이 정본) | 해당 영역 변경 | 차단 |
 | 5 | 프론트엔드 패턴 (10건 임계값) · ESLint · OpenAPI 동기화 · UI 번들 최신성 · XSS 패턴 · i18n 키 정합성 | UI 변경 | 차단 |
 | 6 | cppcheck 정적 분석 에러 | C 변경 + cppcheck 설치 | 차단 |
-| 7 | 바이너리 크기 3.5MiB 상한(2.2.1 뒤 공개 main에서 3MB에서 상향) | C 변경 | 차단 |
+| 7 | 바이너리 크기 3.5MiB 상한(2.2.2에서 3MB에서 상향) | C 변경 | 차단 |
 | 8 | SAFE 통합 테스트 + 보안 스캔 (OWASP Top 10) | API/UI + 데몬 실행 | 차단 |
 | 9 | 문서에 RPC/테스트 수가 있을 때 정합성 보조 검사 | C 변경 | 경고 |
 | 10 | 신규 TODO/FIXME | C 변경 | 경고 |
@@ -8598,9 +8598,9 @@ git commit --no-verify -m "fix: 긴급 수정"
 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 실제 업그레이드·되돌림을
 확인했습니다. 컨테이너 검증에는 systemd 부팅, 실제 KVM 작업과 커널 BPF 적재가 포함되지 않습니다.
 
-**2026-12-09 현재 소스 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다(아래 2.2.1 뒤 공개 main 변경 포함).
+**2026-12-09 현재 소스 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다(아래 2.2.1 뒤 공개 main 변경 포함). 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
 변경 목록은 `CHANGELOG.md`의 2.2.2 항목을 따릅니다.
-게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다.
+게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다. 2026-12-12 변경의 게시 전 검증에서는 C 단위 시험이 각각 2966개 통과(환경 의존 25개 생략, 전체 2991개), UI 시험이 774개였습니다.
 패키지 검사, 격리된 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 2.2.1 → 2.2.2 실제 업그레이드도 확인했습니다. 컨테이너 검증에는 systemd 부팅, 실제 KVM 작업과 커널 BPF 적재가 포함되지 않습니다.
 
 **2026-11-18 2.2.1 이후 공개 main:** 새 릴리스 없이 2.2.1 뒤의 후속 변경을 담습니다. BPF 오브젝트를 고정 스테이징 경로에서 컴파일해

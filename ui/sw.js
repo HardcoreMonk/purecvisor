@@ -40,7 +40,7 @@
                                                         
    
 
-const CACHE_NAME = 'pcv-ui-v5ffeb725';
+const CACHE_NAME = 'pcv-ui-v980d9980';
 const OFFLINE_URL = '/ui/offline.html';
 
                               
