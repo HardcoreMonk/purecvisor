@@ -4,13 +4,13 @@
 
 > 상태: 운영 중, main push 기반 Pages 자동 배포
 > 승인일: 2026-08-21
-> 현행화 기준: 2026-12-12
+> 현행화 기준: 2026-12-13
 > 공개 주소: `https://purecvisor.site`
 > 저장소: `HardcoreMonk/purecvisor`
 
 ## 목적
 
-PureCVisor 2.2.2 공개 문서는 public GitHub 저장소에서 Astro와 Starlight로 빌드하고 GitHub
+PureCVisor 2.2.3 공개 문서는 public GitHub 저장소에서 Astro와 Starlight로 빌드하고 GitHub
 Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web UI runtime과 분리하면서
 `docs/GUIDE.md`의 숫자형 21개 장을 언어·분류·문서별 Starlight 정적 page로 분할한다.
 `docs/DATABASE_STRUCTURE.md`는 별도 작성 정본을 유지하면서 같은 reader의 독립 데이터베이스
@@ -78,13 +78,13 @@ Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web
   OVN/NFV Load Balancer와 VM 자동 포트 내부 helper는 사용자 기능으로 노출하지 않으며,
   generic OVN과 Local VPC OVN backend의 지원 gate를 분리한다.
 
-## 2026-12-12 공개 현황
+## 2026-12-13 공개 현황
 
-- 공개 최신 릴리스는 `v2.2.2`(2026-12-09)이고, 공개 main은 그 위에 새 릴리스 없이 2026-12-12 변경을
-  더한 상태다. 제품 버전은 2.2.2 그대로이며 변경은 `CHANGELOG.md`의 "2.2.2 이후 변경"을 따른다.
-- 사이트 입력은 가이드 두 벌의 2026-12-12 변경 문단, 가이드 검증 수치(C 단위 시험 2966개 통과·UI 시험 774개),
-  landing의 한국어·영어 마지막 갱신일(2026-12-12)을 현재 값으로 맞췄다. 데이터베이스 구성도는 2.2.2의
-  Operations DB 두 파일(`pcv_webpush.db`, `vm_config_history.db`) 그대로다.
+- 공개 최신 릴리스는 `v2.2.3`(2026-12-13)다. 2.2.2 뒤 공개 main에 더했던 2026-12-12 변경은 이 릴리스에 담겼으며
+  `CHANGELOG.md`의 2.2.3 항목을 따른다.
+- 사이트 입력은 가이드 두 벌의 2.2.3 릴리스 표기·검증 수치(C 단위 시험 2966개 통과·UI 시험 774개),
+  landing의 한국어·영어 마지막 갱신일(2026-12-13)과 데이터베이스 구성도의 버전 표기를 현재 값으로 맞췄다. 구성도의
+  Operations DB 두 파일(`pcv_webpush.db`, `vm_config_history.db`)은 그대로다.
 - landing 대시보드 캡처 4장은 2026-12-12에 다시 촬영했다. 기능 검증 영상(16편)은 촬영 당시의 화면이며
   영상 안내문이 "촬영 당시"로 범위를 밝힌다. 아래 날짜별 수치는 해당 회차의 역사 증거다.
 
@@ -146,7 +146,7 @@ Pages에 정적 artifact로 배포한다. 공개 서비스 landing은 제품 Web
   Workload·Network·Storage·Security 도메인에서 연결한다. 직접 HTTPS SVG도 같은 노드와 연결을 가진다.
   공개 DB 개수의 정본은 공개 소스에 실제 존재하는 10개(`docs/DATABASE_STRUCTURE.md`와 데이터베이스
   아키텍처 SVG)이며 다른 내부 배포판의 저장소 수와 혼용하지 않는다.
-- Hero는 왼쪽에 version 표식 `PURECVISOR 2.2.2 · SINGLE EDGE`, H1 "한 대의 Linux 서버를 가상화 플랫폼으로"
+- Hero는 왼쪽에 version 표식 `PURECVISOR 2.2.3 · SINGLE EDGE`, H1 "한 대의 Linux 서버를 가상화 플랫폼으로"
   (영어 "Turn one Linux server into a virtualization platform")와 소개 한 줄, 주 action "설치 가이드"·보조
   "서비스 영상 보기", 글자 링크 "5분 퀵스타트"와 배포 note를 두고, 오른쪽에 실제 Web UI 대시보드 화면을 둔다.
   화면은 견본 데이터로 찍은 WebP이며 사이트 테마(밝은/어두운)마다 한 장이 보인다(한국어판은 한국어 UI, 영어판은

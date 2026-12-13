@@ -1,13 +1,13 @@
 # PureCVisor Single Edge
 
-> **최신 릴리스(2026-12-09, 2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다. 전에 성공하던 호출 일부를 이제 거절하므로 [변경 목록](CHANGELOG.md)의 업그레이드 안내를 확인하세요. 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
+> **최신 릴리스(2026-12-13, 2.2.3):** 2.2.2 뒤 공개 main에 더한 OVS 브리지·컨테이너 읽기·복제 대상·OVS 전역 키의 소유 판정 좁힘과, 재부팅 뒤 회선 없이 떠 있는 격리(tenant-overlay) VM의 부팅 때 정지 같은 보안·데이터 보호·안정성 시정을 릴리스 자산에 담은 릴리스입니다. 2.2.2 설치본에서 올리면 전에 성공하던 호출 일부를 이제 거절하므로 [변경 목록](CHANGELOG.md)의 업그레이드 안내를 확인하세요.
 
 > 단일 Linux/KVM 노드에서 VM, LXC 컨테이너, ZFS 스토리지, OVS/OVN 네트워크, 인증, 감사, 관측성,<br> Web UI를 한 프로세스로 관리하는 C23 기반 하이퍼바이저 오케스트레이터입니다.
 
 [![Edition: Single Edge](https://img.shields.io/badge/Edition-Single%20Edge-blue.svg)](docs/PUBLIC_RELEASE_BOUNDARY.md)
 [![Runtime: Linux/KVM](https://img.shields.io/badge/Runtime-Linux%2FKVM-2f855a.svg)](docs/GUIDE.md)
 [![Language: C23](https://img.shields.io/badge/Language-C23-555.svg)](docs/PUBLIC_SOURCE_POLICY.md)
-[![Version: 2.2.2](https://img.shields.io/badge/Version-2.2.2-6b46c1.svg)](include/purecvisor/version.h)
+[![Version: 2.2.3](https://img.shields.io/badge/Version-2.2.3-6b46c1.svg)](include/purecvisor/version.h)
 
 [공개 문서](https://purecvisor.site) · [전체 운영 가이드](https://purecvisor.site/ko/getting-started/installation/) · [네트워크·OVN](https://purecvisor.site/ko/infrastructure/networking/) · [데이터베이스 아키텍처](https://purecvisor.site/ko/development/database-architecture/)
 
@@ -84,7 +84,7 @@ curl -ksS "https://${NODE_IPV4}/api/v1/health" | jq '{status,version,tls:.checks
 {
   "service": "purecvisorsd",
   "status": "ok",
-  "version": "2.2.2",
+  "version": "2.2.3",
   "capabilities": {
     "cluster": false
   }

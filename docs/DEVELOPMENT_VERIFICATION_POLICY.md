@@ -10,6 +10,8 @@
 > **현행화 기준:** 2026-09-15
 > **관련 문서:** [GUIDE.md](GUIDE.md), [PUBLIC_SOURCE_POLICY.md](PUBLIC_SOURCE_POLICY.md), [SERVICE_FUNCTIONAL_TEST_SCENARIOS.md](SERVICE_FUNCTIONAL_TEST_SCENARIOS.md), [PUBLIC_RELEASE_BOUNDARY.md](PUBLIC_RELEASE_BOUNDARY.md), [ADR_INDEX.md](ADR_INDEX.md), `docs/adr/`
 
+> **2026-12-13 현황:** 공개 `2.2.3`은 2.2.2 뒤 공개 main에 더한 OVS 브리지·컨테이너 읽기·복제 대상·OVS 전역 키의 소유 판정 좁힘과, 재부팅 뒤 회선 없이 떠 있는 격리(tenant-overlay) VM의 부팅 때 정지 같은 보안·데이터 보호·안정성 시정을 릴리스 자산에 담은 릴리스다. 게시 전 공개 계약 게이트 48개, release·debug C 단위 시험, 브라우저 UI 시험을 확인했다. 전체 감사·지원 환경 인증은 여전히 미완료다.
+>
 > **2026-12-09 현황:** 공개 `2.2.2`은 `2.2.1` 위에 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 더한 릴리스다. 게시 전 공개 계약 게이트 48개, release·debug C 단위 시험, 브라우저 UI 시험을 확인했다. 전체 감사·지원 환경 인증은 여전히 미완료다.
 >
 > **2026-11-18 현황:** 공개 `2.2.1`은 `2.2.0` 위에 VM 진단·ADMIN이 아닌 계정의 VM 읽기 범위와 소유자 이관·사용자와 API 키 이름 규칙·부팅 뒤 PCV 관리 브리지 VM 보완 시작·플러그인 API 내보내기를 더한 기능 릴리스다. 게시 전 공개 계약 게이트 48개, release·debug C 단위 시험, 브라우저 UI 시험, 패키지·격리 Ubuntu lifecycle과 개발 호스트 실제 업그레이드를 확인했다. 전체 감사·지원 환경 인증은 여전히 미완료다.

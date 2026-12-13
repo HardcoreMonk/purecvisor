@@ -1,7 +1,7 @@
 # PureCVisor Single Edge 운영 가이드
-> **2026-12-09 공개 소스 기준 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다. 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
-> 전에 성공하던 호출 일부를 이제 거절합니다. 변경 목록과 업그레이드·원복 안내는 저장소의 `CHANGELOG.md` 2.2.2 항목을 따릅니다.
-> 전용 업링크 브리지나 Local VPC를 쓰는 호스트는 업그레이드 전에 그 항목의 '업그레이드 시 확인할 점'을 먼저 확인합니다.
+> **2026-12-13 공개 소스 기준 (2.2.3):** 2.2.2 뒤 공개 main에 더한 OVS 브리지·컨테이너 읽기·복제 대상·OVS 전역 키의 소유 판정 좁힘과, 재부팅 뒤 회선 없이 떠 있는 격리(tenant-overlay) VM의 부팅 때 정지 같은 보안·데이터 보호·안정성 시정을 릴리스 자산에 담은 릴리스입니다.
+> 2.2.2 설치본에서 올리면 전에 성공하던 호출 일부를 이제 거절합니다. 변경 목록과 업그레이드 안내는 저장소의 `CHANGELOG.md` 2.2.3 항목을 따릅니다.
+> 2.2.1 이하에서 올리는 호스트는 2.2.2 항목의 '업그레이드 시 확인할 점'(전용 업링크·Local VPC)도 먼저 확인합니다.
 
 > **2026-11-08 공개 소스 기준 (2.0.4):** 읽기 전용으로 붙인 컨테이너 볼륨이 컨테이너 안에서 읽기 전용으로 유지되도록 고친 보안 수정 릴리스입니다.
 > 새 기능은 없으며 데이터·설정 형식과 API는 그대로입니다. 변경 목록과 업그레이드 안내는 저장소의 `CHANGELOG.md` 2.0.4 항목을 따릅니다.
@@ -28,7 +28,7 @@
 > **2026-10-02 소스 기준:** 공개 제품 로직을 개발 main에 맞췄다. NVRAM·첫 알림 쿨다운 시정은 유지하며 LXC는 ZFS 전용이다. 공개 전용 Btrfs와 개발 main 미병합 후속 브랜치는 포함하지 않는다. [정합화 인계](../docs/operations/2026-10-02-public-main-sync-handoff.md)에서 이번 검증을 구분한다.
 
 
-> **Single Edge Edition** | 공개 배포용 독립 노드 가이드 | `purecvisorsd` | v2.2.2
+> **Single Edge Edition** | 공개 배포용 독립 노드 가이드 | `purecvisorsd` | v2.2.3
 >
 > **현재 범위**: 이 문서는 `purecvisor-single` 기준으로 정리되며, Single Edge에서 실제로 제공하는 기능과 운영 절차만 안내합니다.
 >
@@ -42,7 +42,7 @@
 > ACL/NAT 필터 전달까지입니다. 완결되지 않은 OVN/NFV Load Balancer와 VM 자동 포트 내부
 > helper는 공개 기능이 아니며, Local VPC의 선택형 OVN backend는 별도 지원 gate를 따릅니다.
 >
-> **문서 현행화(2026-12-09)**: 2.2.2 공개 소스 기준으로 최신 릴리스 기준(1.0), 프로젝트 통계 스냅샷(18.6)과 공개 소스·문서 현황(22.8)을 갱신했습니다. 공개 소스 검증 결과와 전체 감사·지원 환경 인증은 22.8절에서 구분합니다.
+> **문서 현행화(2026-12-13)**: 2.2.3 공개 소스 기준으로 최신 릴리스 기준(1.0), 프로젝트 통계 스냅샷(18.6)과 공개 소스·문서 현황(22.8)을 갱신했습니다. 공개 소스 검증 결과와 전체 감사·지원 환경 인증은 22.8절에서 구분합니다.
 >
 > **단축키**: `Ctrl+K`(또는 `/`, `Ctrl+Shift+F`) 통합 검색 팔레트 · `Ctrl+N` 또는 `n` 새 VM · `Ctrl+D` VM 설정 · `Ctrl+P` 환경설정 · `Ctrl+B` 사이드바 접기 · `F11` 전체 화면 · `?` 단축키 도움말 · `g` 대시보드 · `m` 운영 개요 · `Esc` 대화상자 닫기
 
@@ -78,13 +78,13 @@
 
 ### 1.0 최신 릴리스 기준
 
-현재 공개 제품 버전은 `2.2.2`입니다.<br>
+현재 공개 제품 버전은 `2.2.3`입니다.<br>
 단일 노드 배포 뒤 `purecvisorsd`는 항상 active여야 하고, NGINX는 선택형 외부 TLS 종료 모드에서만 active 조건입니다.<br>
 선택한 모드의 `/api/v1/health`, `/api/v1/version`과 BPF 상태 검사가 통과해야 합니다.
 
-**2026-12-09 공개 현황:** 공개 `2.2.2` 릴리스는 2.2.1 위에 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 더한 릴리스이며 Single Edge 범위를 유지합니다. 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
+**2026-12-13 공개 현황:** 공개 `2.2.3` 릴리스는 2.2.2 뒤 공개 main에 더한 OVS 브리지·컨테이너 읽기·복제 대상·OVS 전역 키의 소유 판정 좁힘과, 재부팅 뒤 회선 없이 떠 있는 격리(tenant-overlay) VM의 부팅 때 정지 같은 보안·데이터 보호·안정성 시정을 릴리스 자산에 담은 릴리스이며 Single Edge 범위를 유지합니다.
 
-게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다. 2026-12-12 변경의 게시 전 검증에서는 C 단위 시험이 각각 2966개 통과(환경 의존 25개 생략, 전체 2991개), UI 시험이 774개였습니다.
+게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2966개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다.
 
 지정 공개 소스 검증은 통과했지만 전체 소스 감사와 지원 환경 인증은 미완료이며, 전체 감사 판정은 `FAIL(미완료)`입니다. 회차별 결과와 GPU Passthrough 영상의 검증 범위는 [품질 게이트의 공개 현황](/ko/development/quality-gates/#228-2026-09-15-공개-소스문서-현황)을 따릅니다.
 
@@ -294,12 +294,12 @@ curl -s http://127.0.0.1:8080/api/v1/health | python3 -m json.tool
     },
     "status": "ok",
     "service": "purecvisorsd",
-    "version": "2.2.2",
+    "version": "2.2.3",
     "node_name": "purecvisor-edge-01"
 }
 ```
 
-제품 버전은 `2.2.2`, canonical Git/GitHub 릴리스 태그는 `v2.2.2`이다.<br>
+제품 버전은 `2.2.3`, canonical Git/GitHub 릴리스 태그는 `v2.2.3`이다.<br>
 소스 기준 단일 값은 `include/purecvisor/version.h`의 `PCV_PRODUCT_VERSION`이며, `/api/v1/health`, `/api/v1/version`, `pcvctl --version`, Prometheus `purecvisor_info`,
 Web UI config와 HTML 정적 자산 query string은 같은 릴리스 단위로 맞춘다.<br>
 `/api/v1` 같은 API path, OpenAPI spec version, Prometheus text format version, 라이브러리 ABI symbol은 제품 버전이 아니므로 별도 계약으로 유지한다.
@@ -362,7 +362,7 @@ echo '{"jsonrpc":"2.0","method":"monitor.fleet","params":{},"id":"1"}' \
 
 ### 2.1 솔루션 권장사항 — Ubuntu 26.04.1 LTS
 
-PureCVisor 2.2.2 Single Edge의 공개 설치 기준은 Ubuntu Server 26.04.1 LTS(Resolute Raccoon) `amd64`입니다.
+PureCVisor 2.2.3 Single Edge의 공개 설치 기준은 Ubuntu Server 26.04.1 LTS(Resolute Raccoon) `amd64`입니다.
 Ubuntu 26.04 LTS는 2031년 4월까지 표준 보안 업데이트와 중요 수정이 제공되며, 26.04.1 설치 이미지는 26.04 출시 이후의 설치·기본 플랫폼 수정 사항을 포함합니다.
 
 > **설치 기준**
@@ -527,11 +527,11 @@ SSH 연결만 있는 상태에서 `netplan apply`를 바로 실행하지 않습�
 sha256sum -c SHA256SUMS --ignore-missing
 
 # 의존성 자동 해결 포함 설치
-sudo apt install -y ./purecvisor-single_2.2.2_amd64.deb
+sudo apt install -y ./purecvisor-single_2.2.3_amd64.deb
 
 # 선택: 같은 릴리스의 BPF 객체(BPF LSM 감사)
 sudo install -d -m 0755 /usr/lib/purecvisor/bpf
-sudo tar -xzf purecvisor-single-bpf_2.2.2_amd64.tar.gz -C /usr/lib/purecvisor/bpf
+sudo tar -xzf purecvisor-single-bpf_2.2.3_amd64.tar.gz -C /usr/lib/purecvisor/bpf
 
 # 최초 설치는 sample 기반 daemon.conf를 만들고 서비스는 enable만 한다.
 sudoedit /etc/purecvisor/daemon.conf
@@ -550,7 +550,7 @@ pcvctl --version
 - 업그레이드: 새 `.deb`로 같은 명령 재실행.<br>
 기존 `daemon.conf`는 보존된다.<br>
 (conffile을 묻지 않고 처리하려면 `-o Dpkg::Options::=--force-confold`(기존 유지) 또는 `-o Dpkg::Options::=--force-confnew`(새 파일 채택)를 붙인다).<br>
-2.2.0·2.2.1에서 2.2.2로 올릴 때는 같은 명령 뒤 `sudo systemctl restart purecvisorsd`로 실행 중인 데몬을 새 바이너리로 바꾼다. 올리기 전에 `CHANGELOG.md` 2.2.2의 '업그레이드 시 확인할 점'(전용 업링크의 NetworkManager, Local VPC 필터, 거절되는 호출)을 따른다.<br>
+2.2.x에서 2.2.3으로 올릴 때는 같은 명령 뒤 `sudo systemctl restart purecvisorsd`로 실행 중인 데몬을 새 바이너리로 바꾼다. 올리기 전에 `CHANGELOG.md` 2.2.3의 '업그레이드 시 확인할 점'(거절되는 호출, 컨테이너 읽기 범위, 복제 수신)을 따르고, 2.2.1 이하에서는 2.2.2의 같은 절(전용 업링크의 NetworkManager, Local VPC 필터)도 따른다.<br>
 2.0.4 이하에서 올릴 때는 먼저 `sudo systemctl stop purecvisorsd`로 정지하고 `/var/lib/purecvisor/*.db*`(WAL 포함)를 백업한 뒤 설치·시작하며, `CHANGELOG.md` 2.1.0의 '업그레이드 시 확인할 점'(DB 자동 이관·모든 사용자 한 번 재로그인·새 systemd 파일 두 개)도 함께 적용한다.<br>
 패키지 설치는 실행 중인 데몬을 재시작하지 않는다.<br>
 같은 버전을 다시 설치할 때는 `sudo apt install --reinstall ./purecvisor-single_<버전>_amd64.deb`를 사용한다.
@@ -1389,7 +1389,7 @@ NODE_IPV4="<configured-management-ipv4>"
 curl -ksS "https://${NODE_IPV4}/api/v1/health" \
   | jq '{status,service,version,node_name,tls:.checks.tls}'
 curl -ksS -o /tmp/pcv-live-app.bundle.js \
-  "https://${NODE_IPV4}/ui/app.bundle.js?v=2.2.2"
+  "https://${NODE_IPV4}/ui/app.bundle.js?v=2.2.3"
 
 sha256sum ui/app.bundle.js \
   /usr/local/share/purecvisor/ui/app.bundle.js \
@@ -1400,7 +1400,7 @@ rg -n "iconify|code\.iconify|api\.iconify|api\.unisvg|api\.simplesvg|cdn\.jsdeli
 ```
 
 세 SHA-256 값은 같아야 하며 외부 런타임 참조를 찾는 `rg` 명령은 결과가 없어야 합니다.
-health의 `status=ok`, `version=2.2.2`, TLS `mode=internal`, `enabled=true`, `degraded=false`, `status=ok`를 확인합니다.
+health의 `status=ok`, `version=2.2.3`, TLS `mode=internal`, `enabled=true`, `degraded=false`, `status=ok`를 확인합니다.
 
 ### 2.9 logrotate 설정
 
@@ -1663,7 +1663,7 @@ sudo curl --fail --silent --show-error --cacert /etc/purecvisor/pki/node.crt \
 sudo pcvctl vm list
 ```
 
-서비스는 `active/running`, health는 `status=ok`·`version=2.2.2`·`cluster=false`인지
+서비스는 `active/running`, health는 `status=ok`·`version=2.2.3`·`cluster=false`인지
 확인합니다. libvirt·TLS·BPF 세부 상태도 확인하고 `https://<관리-IPv4>/ui/`에서 로그인합니다.
 최초 자체서명 인증서는 hostname·관리 주소를 확정한 뒤 생성하며, HTTPS 검사에서 신뢰와
 SAN 주소가 일치해야 합니다. 외부 접속은 관리망에서 443/tcp를 허용하고 평문 8080은
@@ -7958,7 +7958,7 @@ raw 숫자 리터럴로 별도 의미를 만들지 않습니다.
 
 ### 18.6 프로젝트 통계
 
-2026-12-09 공개 `2.2.2` 소스의 현재 도움말·필수 gate는 다음과 같습니다. 소스 게시와
+2026-12-13 공개 `2.2.3` 소스의 현재 도움말·필수 gate는 다음과 같습니다. 소스 게시와
 전체 실환경 인증은 구분합니다.
 
 | 현재 항목 | 값·범위 |
@@ -7971,20 +7971,20 @@ raw 숫자 리터럴로 별도 의미를 만들지 않습니다.
 | 운영 기능 아티팩트 | 공개 소스 검증과 별도이며 실제 설치본의 source commit으로 확인 |
 
 
-다음 수치는 2026-12-09 공개 `2.2.2` 소스의 추적 파일과 `Makefile`,
+다음 수치는 2026-12-13 공개 `2.2.3` 소스의 추적 파일과 `Makefile`,
 `make check-rbac`를 대조한 스냅샷입니다. 시험 통과 수는 같은 소스의 게시 전 검증 기록이며,
 이번 문서 현행화에서 전체 제품 시험을 다시 실행했다는 뜻은 아닙니다.
 
-| 항목 | 2026-12-09 기준 |
+| 항목 | 2026-12-13 기준 |
 |------|----------------|
 | C 표준 | `-std=gnu23` |
-| 에디션·버전 | Single Edge · `2.2.2` |
+| 에디션·버전 | Single Edge · `2.2.3` |
 | RPC 등록/정책 | RPC 323건, 정책 매핑 338건, 정책표 밖 조회성 VIEWER 기본 0건 — 모든 라우트가 정책표에 매핑됨 (`make check-rbac`) |
-| C/H 소스 | `src/` 아래 C 310개, 헤더 279개, 총 248,205행 (공백 포함) |
+| C/H 소스 | `src/` 아래 C 312개, 헤더 280개, 총 248,942행 (공백 포함) |
 | Web UI | `ui/modules/*.js` 33개, 추적 UI 파일 68개 |
-| 테스트 파일 | `tests/` C 212개, `tests/integration/` 153개, `tests/ui/*.test.mjs` 82개 |
+| 테스트 파일 | `tests/` C 213개, `tests/integration/` 153개, `tests/ui/*.test.mjs` 82개 |
 | 공개 문서 사이트 | 21개 운영 가이드 장 + DB 아키텍처, 8개 분류·22개 문서 |
-| 공개 소스 검증 기록 | release·debug 빌드 각각 C 2946 PASS·25 SKIP, audit startup 5 PASS, UI 774 PASS (2026-12-12 변경: C 2966 PASS·25 SKIP) |
+| 공개 소스 검증 기록 | release·debug 빌드 각각 C 2966 PASS·25 SKIP, audit startup 5 PASS, UI 774 PASS |
 | 계약 게이트 | `make check-all` 48개 — 정확한 목록은 Makefile 의존성과 22.4절 |
 | 운영 인증 경계 | 지정 시험 통과와 전체 감사·지원 환경 인증은 별도이며 22.8절 참조 |
 
@@ -8598,7 +8598,12 @@ git commit --no-verify -m "fix: 긴급 수정"
 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 실제 업그레이드·되돌림을
 확인했습니다. 컨테이너 검증에는 systemd 부팅, 실제 KVM 작업과 커널 BPF 적재가 포함되지 않습니다.
 
-**2026-12-09 현재 소스 (2.2.2):** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다(아래 2.2.1 뒤 공개 main 변경 포함). 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(릴리스 없음, 제품 버전은 2.2.2 그대로 — CHANGELOG의 '2.2.2 이후 변경').
+**2026-12-13 현재 소스 (2.2.3):** 2.2.2 뒤 공개 main에 더한 OVS 브리지·컨테이너 읽기·복제 대상·OVS 전역 키의 소유 판정 좁힘과, 재부팅 뒤 회선 없이 떠 있는 격리(tenant-overlay) VM의 부팅 때 정지 같은 보안·데이터 보호·안정성 시정을 릴리스 자산에 담은 릴리스입니다.
+변경 목록은 `CHANGELOG.md`의 2.2.3 항목을 따릅니다.
+게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2966개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다.
+패키지 검사와 개발 호스트의 2.2.2 → 2.2.3 실제 업그레이드도 확인했습니다. 이 2.2.3 deb로 격리 컨테이너 설치 시험은 하지 못했습니다(검증 호스트 외부망 불가). 2.2.2 deb에서는 통과했고 두 deb의 의존 패키지와 설치 스크립트는 같습니다.
+
+**2026-12-09 2.2.2 릴리스:** 2.2.1 뒤 공개 main의 VM 구성 변경 이력·DPDK VM 단위 PMD 정렬과, 남의 객체를 지우거나 덮어쓰던 호출의 거절·컨테이너 환경 변수 조회의 ADMIN 전용화·REST 본문 상한의 조기 적용·VNC 인증 전 연결 한도 같은 보안·데이터 보호 시정을 담은 릴리스입니다(아래 2.2.1 뒤 공개 main 변경 포함). 2026-12-12에는 그 위에 OVS 브리지·컨테이너·복제 대상의 소유 판정 좁힘과 복제 `-F` 제거 등을 더했습니다(그때는 릴리스 없음 — 2.2.3 릴리스 자산에 담겼습니다).
 변경 목록은 `CHANGELOG.md`의 2.2.2 항목을 따릅니다.
 게시 전 검증에서 공개판 계약 게이트(`make check-all`) 48개, release·debug 빌드 각각의 C 단위 시험 2946개(환경 의존 25개 생략)와 브라우저 UI 시험 774개가 통과했습니다. `npm run lint`, 단일 노드 경계 시험 3종, 공개 사이트 점검도 통과했습니다. 2026-12-12 변경의 게시 전 검증에서는 C 단위 시험이 각각 2966개 통과(환경 의존 25개 생략, 전체 2991개), UI 시험이 774개였습니다.
 패키지 검사, 격리된 Ubuntu 26.04 컨테이너의 설치·업그레이드·제거 lifecycle과 개발 호스트의 2.2.1 → 2.2.2 실제 업그레이드도 확인했습니다. 컨테이너 검증에는 systemd 부팅, 실제 KVM 작업과 커널 BPF 적재가 포함되지 않습니다.
@@ -8656,8 +8661,8 @@ Trace·VNC·OVA·자가 치유 보강을 포함합니다. 버전 2.0.0을 유지
 
 #### 2026-09-15 검증 기록 (과거 회차, 2.0.0)
 
-아래 표는 2.0.0 공개 소스 `22d6912` 회차의 기록입니다. 현재 `2.2.2`의 검증 결과가 아니며,
-2.2.2 게시 전 검증은 위 2.2.2 항목을 따릅니다.
+아래 표는 2.0.0 공개 소스 `22d6912` 회차의 기록입니다. 현재 `2.2.3`의 검증 결과가 아니며,
+2.2.3 게시 전 검증은 위 2.2.3 항목을 따릅니다.
 
 | 항목 | 공개 근거와 확인 범위 |
 |---|---|
@@ -8672,8 +8677,8 @@ Trace·VNC·OVA·자가 치유 보강을 포함합니다. 버전 2.0.0을 유지
 지정 Valgrind 통과는 이전 전체 검사 잔여를 닫는 근거가 아닙니다. 미검토 소스,
 결과·자원 회수 계약, 전체 메모리 검사와 지원 환경 인증이 남아 있어 이 회차의 전체 감사는
 `FAIL(미완료)`로 남겼습니다. 개발선의 22.7절 이력과 이 공개 소스 회차의 결과를 합산하지
-않습니다. 지금 공개 제품 버전은 `2.2.2`이며 이 회차는 2.0.0 기준입니다.
+않습니다. 지금 공개 제품 버전은 `2.2.3`이며 이 회차는 2.0.0 기준입니다.
 
 ---
 
-> PureCVisor v2.2.2 Complete Guide — 22장 끝.
+> PureCVisor v2.2.3 Complete Guide — 22장 끝.

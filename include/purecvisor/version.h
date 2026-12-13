@@ -30,6 +30,6 @@
                                                                               
                                                           
                                     
-#define PCV_PRODUCT_VERSION "2.2.2"
+#define PCV_PRODUCT_VERSION "2.2.3"
 
 #endif                           
